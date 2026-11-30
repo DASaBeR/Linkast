@@ -1,5 +1,5 @@
 <p align="center">
-  <img alt="Linkast: free, open-source live streaming software for Windows" src="docs/assets/repo-banner.jfif" width="100%">
+  <img alt="Linkast: free, open-source live streaming software for Windows" src="docs/assets/repo-banner.jpg" width="100%">
 </p>
 
 <p align="center">
