@@ -1,4 +1,8 @@
 <p align="center">
+  <img alt="Linkast: free, open-source live streaming software for Windows" src="docs/assets/repo-banner.jfif" width="100%">
+</p>
+
+<p align="center">
   <img alt="Linkast logo: free live streaming software for Windows" src="src/Linkast.App/Assets/linkast-logo.png" width="160">
 </p>
 
