@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
@@ -239,8 +239,7 @@ public sealed partial class MainViewModel
     [RelayCommand(CanExecute = nameof(CanStop))]
     private async Task EndStreamAsync()
     {
-        if (IsEnding || !IsBroadcasting || EndSceneChoice?.Id is not { } endId || Webcam.FindScene(endId) is not { } end
-            || !end.CanSwitchLiveFrom(Webcam.ActiveLayout) || State != StreamState.Live)
+        if (IsEnding || !IsBroadcasting || EndSceneChoice?.Id is not { } endId || Webcam.FindScene(endId) is not { } end || State != StreamState.Live)
         {
             StopEnding();
             await StopAsync();
@@ -330,6 +329,13 @@ public sealed partial class MainViewModel
             _pendingMoves[id] = id == SceneMediaLayerId(scene.Id) ? new NormalizedRect(0, 0, 1, 1) : null;
         }
 
+        // Overlays are placed on the scene's own canvas, which changes shape with a boxed scene.
+        foreach (var o in Overlays.Items.Where(o => _liveLayerIds.Contains(o.LayerId)))
+        {
+            _pendingMoves[o.LayerId] = o.Visible ? o.PlacementOn(Webcam.CanvasWidth, Webcam.CanvasHeight) : null;
+        }
+
+        ApplyLiveContentBox(scene);
         _ = SendPendingMovesAsync();
         if (scene.Media is not null && _liveHasScenesMedia && !_liveLayerIds.Contains(SceneMediaLayerId(scene.Id)))
         {
@@ -371,6 +377,46 @@ public sealed partial class MainViewModel
         {
             _baseInFlight = false;
         }
+    }
+
+    // ---- Boxed scenes ---------------------------------------------------------------------------
+
+    /// <summary>A restart while live keeps the stream's shape (set just before it), instead of the active scene's.</summary>
+    private OutputOrientation? _keepStreamOrientation;
+
+    /// <summary>The running stream's size, which a boxed scene is fitted into.</summary>
+    private (int Width, int Height) _liveStreamSize;
+
+    /// <summary>The box the running stream draws the scene in, or null for the whole canvas.</summary>
+    private NormalizedRect? _sentContentBox;
+
+    /// <summary><paramref name="width"/> × <paramref name="height"/> turned to <paramref name="scene"/>'s orientation.</summary>
+    private static (int Width, int Height) ShapedFor(SceneLayout scene, int width, int height) =>
+        scene.CanvasSize(Math.Max(width, height), Math.Min(width, height));
+
+    /// <summary>
+    /// A scene of the stream's shape fills it; one of the other orientation is boxed in it (a vertical scene
+    /// on a landscape stream gets bars beside it), so switching to it needs no restart.
+    /// </summary>
+    private void ApplyLiveContentBox(SceneLayout scene)
+    {
+        if (_engine is null || !IsActive)
+        {
+            return;
+        }
+
+        var (width, height) = ShapedFor(scene, _liveStreamSize.Width, _liveStreamSize.Height);
+        var box = LayerGeometry.ContentBox(_liveStreamSize.Width, _liveStreamSize.Height, width, height);
+        if (box == _sentContentBox)
+        {
+            return;
+        }
+
+        _sentContentBox = box;
+        _ = _engine.SetContentBoxAsync(box);
+        AppendLog(box is null
+            ? $"'{scene.Name}' fills the stream."
+            : $"'{scene.Name}' is {(scene.Orientation == OutputOrientation.Vertical ? "vertical" : "landscape")}: it's shown in the middle of the stream, with bars {(box.Value.Width < 1 ? "beside" : "above and below")} it.");
     }
 
     private void RefreshScenePreview()
@@ -481,10 +527,15 @@ public sealed partial class MainViewModel
             wanted.Add((AudioChannels.ForSceneMedia(scene.Id), MixerChannelKind.SceneVideo, $"{scene.Name} video"));
         }
 
+        // A scene's game swapped for another program: the new game keeps the old one's fader, unless it has
+        // a level of its own from before. It came back at 100 % and unmuted.
+        var replacedGame = Mixer.Channels.FirstOrDefault(c => c.Kind == MixerChannelKind.Game && wanted.All(w => w.Item1 != c.Key));
         Mixer.Sync(wanted, key => key switch
         {
             AudioChannels.System => (SystemAudioVolume, _mutedChannels.Contains(key)),
             AudioChannels.Microphone => (MicrophoneVolume, MicrophoneMuted),
+            _ when replacedGame is not null && key.StartsWith("game_", StringComparison.Ordinal)
+                && !_channelVolumes.ContainsKey(key) && !_mutedChannels.Contains(key) => InheritGameFader(key, replacedGame),
             _ => (_channelVolumes.TryGetValue(key, out var v) ? v : 100, _mutedChannels.Contains(key)),
         });
 
@@ -504,6 +555,19 @@ public sealed partial class MainViewModel
 
         ApplySceneMutes(Webcam.ActiveLayout);
         UpdateStreamMeters();
+    }
+
+    /// <summary>The new game's fader starts where the replaced one was, and is remembered as its own.</summary>
+    private (double Volume, bool Muted) InheritGameFader(string key, MixerChannelViewModel replaced)
+    {
+        _channelVolumes[key] = replaced.Volume;
+        if (replaced.Muted)
+        {
+            _mutedChannels.Add(key);
+        }
+
+        ScheduleSave();
+        return (replaced.Volume, replaced.Muted);
     }
 
     private void ApplySceneMutes(SceneLayout scene)
@@ -603,11 +667,14 @@ public sealed partial class MainViewModel
             return channel.Gain;
         }
 
+        // No fader yet (a game picked while live has none until the switch is applied): its saved level,
+        // not 100 %.
         return key switch
         {
             AudioChannels.System => SystemAudioVolume / 100.0,
             AudioChannels.Microphone => MicrophoneMuted ? 0 : MicrophoneVolume / 100.0,
-            _ => 1,
+            _ when _mutedChannels.Contains(key) => 0,
+            _ => _channelVolumes.TryGetValue(key, out var volume) ? volume / 100.0 : 1,
         };
     }
 
@@ -638,6 +705,7 @@ public sealed partial class MainViewModel
                 _channelMeters[channel.Key] = meter;
             }
 
+            string? waiting = null;
             switch (channel.Kind)
             {
                 case MixerChannelKind.Desktop when DesktopExcludesLinkast:
@@ -655,20 +723,42 @@ public sealed partial class MainViewModel
                 case MixerChannelKind.WebOverlay when OverlayProcessId(channel.Key) is { } pid:
                     meter.Monitor.StartProcess(pid, include: true);
                     break;
-                case MixerChannelKind.App when AppAudioSources.FirstOrDefault(a => AudioChannels.ForApp(a.Program) == channel.Key) is { } app
-                    && ProgramProcesses.FindRoot(app.Program) is { } appPid:
-                    meter.Monitor.StartProcess(appPid, include: true);
+                case MixerChannelKind.App when AppAudioSources.FirstOrDefault(a => AudioChannels.ForApp(a.Program) == channel.Key) is { } app:
+                    if (ProgramProcesses.FindRoot(app.Program) is { } appPid)
+                    {
+                        meter.Monitor.StartProcess(appPid, include: true);
+                    }
+                    else
+                    {
+                        // Not running (yet): no meter for now. A meter on a process that has ended stays silent.
+                        meter.Monitor.Stop();
+                        waiting = $"{app.Name} isn't running. Its level shows once it starts.";
+                    }
+
+                    break;
+                default:
+                    // A game or overlay page that isn't running: its old process (if any) is gone.
+                    meter.Monitor.Stop();
                     break;
             }
 
-            channel.Note ??= meter.Monitor.Problem;
+            channel.Note = meter.Monitor.Problem ?? waiting;
         }
 
         _meterTimer.IsEnabled = wanted.Count > 0;
     }
 
+    private int _meterTicks;
+
     private void ReadStreamMeters()
     {
+        // A program's meter follows its process: an app or game started (or restarted) after the meters
+        // were set up had no meter, or one on its old, silent process, until something else refreshed them.
+        if (++_meterTicks % 15 == 0)
+        {
+            UpdateStreamMeters();
+        }
+
         // After the fader and mutes: the meters show what viewers hear.
         foreach (var channel in Mixer.Channels)
         {
@@ -867,7 +957,9 @@ public sealed partial class MainViewModel
         var media = new List<MediaLayerBinding>();
         foreach (var scene in scenes)
         {
-            if (SceneMediaRenderer.StreamFile(scene, canvasWidth, canvasHeight) is not { } file)
+            // Each scene's card is drawn in its own shape (a vertical scene's is tall, for its box).
+            var (width, height) = ShapedFor(scene, canvasWidth, canvasHeight);
+            if (SceneMediaRenderer.StreamFile(scene, width, height) is not { } file)
             {
                 continue;
             }

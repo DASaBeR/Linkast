@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -1994,6 +1994,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _ = _ui.BeginInvoke(async () =>
         {
             AppendLog($"Restarting the stream to show \"{item.Name}\".");
+            _keepStreamOrientation = _liveStreamSize.Width >= _liveStreamSize.Height ? OutputOrientation.Landscape : OutputOrientation.Vertical;
             await StopAsync();
             await StartAsync();
         }, DispatcherPriority.Background);
@@ -2047,10 +2048,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     /// <summary>
-    /// Decides whether a scene switch can happen. Offline it always can. Live, every scene of the stream's
-    /// orientation is already in the stream, so the switch is instant: the cameras move here, and the game,
-    /// overlays, scene pictures and sounds follow in <see cref="OnActiveSceneChanged"/>. Only a change of
-    /// orientation, or a camera that was switched on after going live, needs a short restart, which the
+    /// Decides whether a scene switch can happen. Offline it always can. Live, every scene is already in the
+    /// stream, so the switch is instant: the cameras move here, and the game, overlays, scene pictures and
+    /// sounds follow in <see cref="OnActiveSceneChanged"/>; a scene of the other orientation is boxed in the
+    /// stream's shape. Only a camera that was switched on after going live needs a short restart, which the
     /// user confirms first.
     /// </summary>
     private Task<bool> OnLayoutSwitchingAsync(SceneLayout from, SceneLayout to)
@@ -2061,7 +2062,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         var shown = Webcam.Layers.Where(l => l.HasCamera && to.CameraPlacements.ContainsKey(l.LayerId));
-        if (State == StreamState.Live && to.CanSwitchLiveFrom(from) && shown.All(l => _liveCameraIds.Contains(l.LayerId)))
+        if (State == StreamState.Live && shown.All(l => _liveCameraIds.Contains(l.LayerId)))
         {
             foreach (var id in _liveCameraIds)
             {
@@ -2073,9 +2074,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return Task.FromResult(true);
         }
 
-        var reason = to.Orientation != from.Orientation
-            ? $"'{to.Name}' changes the stream to {(to.Orientation == OutputOrientation.Vertical ? "vertical" : "landscape")}."
-            : $"'{to.Name}' shows a camera that isn't in the current stream.";
+        var reason = State == StreamState.Live
+            ? $"'{to.Name}' shows a camera that isn't in the current stream."
+            : "The stream isn't fully live yet.";
         var restart = Views.ConfirmDialog.Ask(
             "Switch scene",
             reason + " The stream has to restart to apply it, which takes a few seconds; viewers see a short break.",
@@ -2090,6 +2091,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _ = _ui.BeginInvoke(async () =>
         {
             AppendLog($"Restarting the stream for scene '{to.Name}'.");
+            _keepStreamOrientation = _liveStreamSize.Width >= _liveStreamSize.Height ? OutputOrientation.Landscape : OutputOrientation.Vertical;
             await StopAsync();
             await StartAsync();
         }, DispatcherPriority.Background);
@@ -2452,8 +2454,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return null;
         }
 
+        // The stream takes the starting scene's shape, except on a restart while live, which keeps the shape
+        // viewers have (a vertical scene on a landscape stream stays boxed).
+        var streamOrientation = _keepStreamOrientation ?? starting.Orientation;
+        _keepStreamOrientation = null;
         var preset = string.IsNullOrWhiteSpace(EncoderPreset) ? null : EncoderPreset.Trim();
-        var verticalSpec = BuildVerticalRecording(starting, preset, out var verticalScene);
+        var verticalSpec = BuildVerticalRecording(streamOrientation, preset, out var verticalScene);
         _builtVerticalSceneId = verticalScene?.Id;
 
         var captures = BuildCaptures(starting, verticalScene?.Id);
@@ -2467,8 +2473,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return null;
         }
 
-        // A vertical layout streams the configured resolution rotated, for example 1080 × 1920.
-        var layout = Webcam.ActiveLayout;
+        // A vertical stream is the configured resolution rotated, for example 1080 × 1920.
+        var layout = new SceneLayout { Orientation = streamOrientation };
         var (streamWidth, streamHeight) = layout.CanvasSize(SelectedResolution.Width, SelectedResolution.Height);
         var encoder = new EncoderSettings(
             SelectedEncoder!.Id,
@@ -2501,10 +2507,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             ? (recEnc.Width, recEnc.Height)
             : (streamWidth, streamHeight);
 
-        // Every scene of this orientation is in the stream, so switching between them is instant.
-        var scenes = Webcam.Layouts.Where(s => s.Orientation == layout.Orientation).ToList();
-        var cameras = BuildCameraBindings(scenes, layout);
-        var media = BuildSceneMedia(scenes, layout, canvasWidth, canvasHeight);
+        // Every scene is in the stream, so switching between them is instant; one of the other orientation
+        // is boxed in the stream's shape.
+        var scenes = StreamScenes(starting).ToList();
+        var cameras = BuildCameraBindings(scenes, starting);
+        var media = BuildSceneMedia(scenes, starting, canvasWidth, canvasHeight);
         _liveLayerIds.Clear();
         _liveCameraIds.Clear();
         _sentCrops.Clear();
@@ -2519,7 +2526,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         _restartOffered.Clear();
-        var overlays = Overlays.Bindings(canvasWidth, canvasHeight).ToList();
+        var (sceneWidth, sceneHeight) = ShapedFor(starting, canvasWidth, canvasHeight);
+        var overlays = Overlays.Bindings(sceneWidth, sceneHeight).ToList();
+        _liveStreamSize = (streamWidth, streamHeight);
+        _sentContentBox = LayerGeometry.ContentBox(streamWidth, streamHeight, sceneWidth, sceneHeight);
         if (verticalSpec is not null && verticalScene is not null)
         {
             AppendVerticalSources(verticalScene, verticalSpec, cameras, overlays, media);
@@ -2550,6 +2560,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             Broadcast = !recordOnly,
             CanvasWidth = canvasWidth,
             CanvasHeight = canvasHeight,
+            ContentBox = _sentContentBox,
             Recording = recordOnly || RecordWhenLive
                 ? new RecordingSpec(RecordingFolder) { RemuxToMp4 = RemuxRecordingsToMp4, Encoder = recordingEncoder }
                 : null,

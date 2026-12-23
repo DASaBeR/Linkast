@@ -41,8 +41,10 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             Func<IReadOnlyList<string>>? stackOrderProvider,
             IReadOnlyList<D3D11OutputTarget> targets,
             ILogger? logger,
-            Func<IReadOnlyDictionary<string, BaseFit>?>? fitsProvider = null)
+            Func<IReadOnlyDictionary<string, BaseFit>?>? fitsProvider = null,
+            Func<NormalizedRect?>? contentBoxProvider = null)
         {
+            ContentBoxProvider = contentBoxProvider;
             Name = name;
             Compositor = compositor;
             LayoutProvider = layoutProvider;
@@ -68,6 +70,9 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
         public Func<IReadOnlyDictionary<string, NormalizedRect>>? CropsProvider { get; }
         public Func<IReadOnlyList<string>>? StackOrderProvider { get; }
         public Func<IReadOnlyDictionary<string, BaseFit>?>? FitsProvider { get; }
+
+        /// <summary>Where on this canvas the scene goes (a vertical scene boxed on a landscape stream), or null for all of it.</summary>
+        public Func<NormalizedRect?>? ContentBoxProvider { get; }
         public List<D3D11OutputTarget> Targets { get; }
 
         public bool HasAttachedTargets()
@@ -164,7 +169,8 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
         ILogger? logger = null,
         Func<IReadOnlyDictionary<string, NormalizedRect>>? cropsProvider = null,
         Func<IReadOnlyDictionary<string, NormalizedRect>>? placementsProvider = null,
-        Func<IReadOnlyList<string>>? stackOrderProvider = null)
+        Func<IReadOnlyList<string>>? stackOrderProvider = null,
+        Func<NormalizedRect?>? contentBoxProvider = null)
     {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _frameCache = frameCache ?? throw new ArgumentNullException(nameof(frameCache));
@@ -182,7 +188,8 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             cropsProvider,
             stackOrderProvider,
             targets,
-            logger));
+            logger,
+            contentBoxProvider: contentBoxProvider));
     }
 
     public MediaOutputScheduler(
@@ -195,7 +202,8 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
         ILogger? logger = null,
         Func<IReadOnlyDictionary<string, NormalizedRect>>? cropsProvider = null,
         Func<IReadOnlyDictionary<string, NormalizedRect>>? placementsProvider = null,
-        Func<IReadOnlyList<string>>? stackOrderProvider = null)
+        Func<IReadOnlyList<string>>? stackOrderProvider = null,
+        Func<NormalizedRect?>? contentBoxProvider = null)
         : this(
             compositor,
             frameCache,
@@ -206,7 +214,8 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             logger,
             cropsProvider,
             placementsProvider,
-            stackOrderProvider)
+            stackOrderProvider,
+            contentBoxProvider)
     {
         _ownedTargets.Add(_canvases[0].Targets[0]);
     }
@@ -630,6 +639,8 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
 
         if (placements is not null)
         {
+            // A scene of another shape is drawn in its box; the rest of the canvas stays black (the bars).
+            var box = canvas.ContentBoxProvider?.Invoke();
             var orderedKeys = canvas.GetOrderedKeys(sources, stackOrder);
             foreach (var key in orderedKeys)
             {
@@ -645,7 +656,14 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
 
                 var crop = crops is not null && crops.TryGetValue(key, out var c) ? c : NormalizedRect.Full;
                 var fit = fits is not null && fits.TryGetValue(key, out var f) ? f : layout?.BaseFit;
-                DrawCachedSource(compositor, key, source, placement, crop, fit);
+                if (box is { } b)
+                {
+                    DrawCachedSource(compositor, key, source, LayerGeometry.IntoBox(placement, b), crop, fit, b);
+                }
+                else
+                {
+                    DrawCachedSource(compositor, key, source, placement, crop, fit);
+                }
             }
         }
         else if (layout is not null)
@@ -688,13 +706,14 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
         ID3D11SceneSource source,
         NormalizedRect placement,
         NormalizedRect crop,
-        BaseFit? fit = null)
+        BaseFit? fit = null,
+        NormalizedRect? clip = null)
     {
         // A capture that cut out (its window closed, minimized, or restarting after Windows ended it) shows
         // black in its place: not its last picture frozen, nor the layers under it flashing through.
         if (IsCapture(source) && source.State != SceneSourceState.Capturing)
         {
-            compositor.DrawBlack(placement);
+            DrawBlackClipped(compositor, placement, clip);
             return;
         }
 
@@ -713,6 +732,16 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
                 }
             }
 
+            if (clip is { } c)
+            {
+                if (LayerGeometry.ClipTo(drawPlacement, drawCrop, c) is not { } clipped)
+                {
+                    return;
+                }
+
+                (drawPlacement, drawCrop) = clipped;
+            }
+
             if (srv is not null)
             {
                 compositor.DrawLayer(srv, drawPlacement, drawCrop);
@@ -723,8 +752,20 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             }
             else if (IsCapture(source))
             {
-                compositor.DrawBlack(placement); // started, no picture yet
+                DrawBlackClipped(compositor, placement, clip); // started, no picture yet
             }
+        }
+    }
+
+    private static void DrawBlackClipped(D3D11SceneCompositor compositor, NormalizedRect placement, NormalizedRect? clip)
+    {
+        if (clip is not { } c)
+        {
+            compositor.DrawBlack(placement);
+        }
+        else if (LayerGeometry.ClipTo(placement, NormalizedRect.Full, c) is { } clipped)
+        {
+            compositor.DrawBlack(clipped.Placement);
         }
     }
 

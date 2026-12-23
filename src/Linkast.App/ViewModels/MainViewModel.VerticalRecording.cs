@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -298,9 +298,9 @@ public sealed partial class MainViewModel
 
     /// <summary>
     /// Builds the vertical recording specification for a landscape stream/recording session, or returns null
-    /// when disabled, skipped (active scene is already vertical), or no vertical scene exists.
+    /// when disabled, skipped (the stream is already vertical), or no vertical scene exists.
     /// </summary>
-    private VerticalRecordingSpec? BuildVerticalRecording(SceneLayout mainScene, string? preset, out SceneLayout? verticalScene)
+    private VerticalRecordingSpec? BuildVerticalRecording(OutputOrientation streamOrientation, string? preset, out SceneLayout? verticalScene)
     {
         verticalScene = null;
         if (!VerticalRecordingEnabled)
@@ -308,7 +308,7 @@ public sealed partial class MainViewModel
             return null;
         }
 
-        if (mainScene.Orientation == OutputOrientation.Vertical)
+        if (streamOrientation == OutputOrientation.Vertical)
         {
             AppendLog("Vertical recording skipped: the stream is already vertical.");
             return null;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 namespace Linkast.Core.Camera;
 
 public enum OutputOrientation
@@ -203,16 +203,6 @@ public sealed record SceneLayout
         var map = new Dictionary<string, NormalizedRect>(CameraPlacements);
         map.Remove(layerId);
         return this with { CameraPlacements = map };
-    }
-
-    /// <summary>
-    /// True when switching from <paramref name="other"/> to this scene can be done live. Everything a
-    /// scene arranges is in the running stream, so only a change of orientation needs a restart.
-    /// </summary>
-    public bool CanSwitchLiveFrom(SceneLayout other)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-        return Orientation == other.Orientation;
     }
 
     /// <summary>True when <paramref name="channel"/> is silent while this scene is on.</summary>

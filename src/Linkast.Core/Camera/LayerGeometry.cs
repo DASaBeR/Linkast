@@ -29,6 +29,70 @@ public readonly record struct PixelRect(int X, int Y, int Width, int Height);
 public static class LayerGeometry
 {
     /// <summary>
+    /// Where a scene of <paramref name="sceneWidth"/> × <paramref name="sceneHeight"/> goes on a stream of
+    /// <paramref name="streamWidth"/> × <paramref name="streamHeight"/>: the largest box of the scene's shape,
+    /// centred, with bars beside it (a vertical scene on a landscape stream) or above and below it. Null
+    /// when the scene has the stream's shape (within 1 %) and fills it.
+    /// </summary>
+    public static NormalizedRect? ContentBox(int streamWidth, int streamHeight, int sceneWidth, int sceneHeight)
+    {
+        if (streamWidth <= 0 || streamHeight <= 0 || sceneWidth <= 0 || sceneHeight <= 0)
+        {
+            return null;
+        }
+
+        var stream = (double)streamWidth / streamHeight;
+        var scene = (double)sceneWidth / sceneHeight;
+        if (Math.Abs(scene / stream - 1) < 0.01)
+        {
+            return null;
+        }
+
+        if (scene < stream)
+        {
+            var w = scene / stream;
+            return new NormalizedRect((1 - w) / 2, 0, w, 1);
+        }
+
+        var h = stream / scene;
+        return new NormalizedRect(0, (1 - h) / 2, 1, h);
+    }
+
+    /// <summary>A rectangle of a scene's canvas placed in <paramref name="box"/> of the stream's canvas.</summary>
+    public static NormalizedRect IntoBox(NormalizedRect placement, NormalizedRect box) =>
+        new(box.X + (placement.X * box.Width), box.Y + (placement.Y * box.Height), placement.Width * box.Width, placement.Height * box.Height);
+
+    /// <summary>
+    /// The part of a layer drawn at <paramref name="placement"/> (showing <paramref name="crop"/> of its
+    /// picture) that lies inside <paramref name="clip"/>, with the matching part of the picture; null when
+    /// none of it does. Keeps a boxed scene's layers out of the bars.
+    /// </summary>
+    public static (NormalizedRect Placement, NormalizedRect Crop)? ClipTo(NormalizedRect placement, NormalizedRect crop, NormalizedRect clip)
+    {
+        var left = Math.Max(placement.X, clip.X);
+        var top = Math.Max(placement.Y, clip.Y);
+        var right = Math.Min(placement.Right, clip.Right);
+        var bottom = Math.Min(placement.Bottom, clip.Bottom);
+        if (right <= left || bottom <= top || placement.Width <= 0 || placement.Height <= 0)
+        {
+            return null;
+        }
+
+        if (left == placement.X && top == placement.Y && right == placement.Right && bottom == placement.Bottom)
+        {
+            return (placement, crop);
+        }
+
+        var u0 = (left - placement.X) / placement.Width;
+        var v0 = (top - placement.Y) / placement.Height;
+        var u1 = (right - placement.X) / placement.Width;
+        var v1 = (bottom - placement.Y) / placement.Height;
+        return (
+            new NormalizedRect(left, top, right - left, bottom - top),
+            new NormalizedRect(crop.X + (u0 * crop.Width), crop.Y + (v0 * crop.Height), (u1 - u0) * crop.Width, (v1 - v0) * crop.Height));
+    }
+
+    /// <summary>
     /// The default placement: bottom-right corner, 28 % of the canvas width, with a margin,
     /// at the layer's aspect ratio.
     /// </summary>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using Linkast.Core.Audio;
 using Linkast.Core.Camera;
 
@@ -353,16 +353,58 @@ public class SceneLayoutTests
         Assert.Equal((1080, 1920), SceneLayout.DefaultVertical("a").CanvasSize(1920, 1080));
     }
 
-    /// <summary>Every source is in the running stream, so only a change of orientation needs a restart.</summary>
+    /// <summary>A vertical scene on a landscape stream is pillarboxed: its full height, centred, bars beside it.</summary>
     [Fact]
-    public void Live_switching_only_needs_the_same_orientation()
+    public void Vertical_scene_is_pillarboxed_on_a_landscape_stream()
     {
-        var land = SceneLayout.DefaultLandscape("a");
-        var land2 = land with { Id = Guid.NewGuid(), CameraPlacements = new Dictionary<string, NormalizedRect> { ["a"] = new(0.05, 0.05, 0.2, 0.2) } };
-        Assert.True(land2.CanSwitchLiveFrom(land));
-        Assert.True((land with { BaseFit = BaseFit.Fill, BaseCrop = new NormalizedRect(0.1, 0, 0.8, 1), ShowCapture = false }).CanSwitchLiveFrom(land));
-        Assert.True(SceneLayout.Create(SceneKind.Ending, "a").CanSwitchLiveFrom(land));
-        Assert.False(SceneLayout.DefaultVertical("a").CanSwitchLiveFrom(land));
+        var box = LayerGeometry.ContentBox(1920, 1080, 1080, 1920);
+        Assert.NotNull(box);
+        var b = box.Value;
+        Assert.Equal(0, b.Y, 6);
+        Assert.Equal(1, b.Height, 6);
+        Assert.Equal(1080.0 * 1080 / 1920 / 1920, b.Width, 6); // 607.5 px of 1920
+        Assert.Equal((1 - b.Width) / 2, b.X, 6);
+    }
+
+    [Fact]
+    public void Landscape_scene_is_letterboxed_on_a_vertical_stream_and_same_shape_fills()
+    {
+        var b = LayerGeometry.ContentBox(1080, 1920, 1920, 1080)!.Value;
+        Assert.Equal(0, b.X, 6);
+        Assert.Equal(1, b.Width, 6);
+        Assert.Equal(1080.0 * 1080 / 1920 / 1920, b.Height, 6);
+        Assert.Equal((1 - b.Height) / 2, b.Y, 6);
+        Assert.Null(LayerGeometry.ContentBox(1920, 1080, 1280, 720));
+    }
+
+    [Fact]
+    public void Placements_go_into_the_box()
+    {
+        var box = new NormalizedRect(0.3, 0, 0.4, 1);
+        Assert.Equal(new NormalizedRect(0.3, 0, 0.4, 1), LayerGeometry.IntoBox(NormalizedRect.Full, box));
+        var p = LayerGeometry.IntoBox(new NormalizedRect(0.5, 0.25, 0.5, 0.5), box);
+        Assert.Equal(0.5, p.X, 6);
+        Assert.Equal(0.25, p.Y, 6);
+        Assert.Equal(0.2, p.Width, 6);
+        Assert.Equal(0.5, p.Height, 6);
+    }
+
+    /// <summary>A layer reaching past the box is cut at its edge, with the matching part of its picture, so nothing shows in the bars.</summary>
+    [Fact]
+    public void Layers_are_clipped_to_the_box_with_their_picture()
+    {
+        var clip = new NormalizedRect(0.25, 0, 0.5, 1);
+        Assert.Null(LayerGeometry.ClipTo(new NormalizedRect(0, 0, 0.2, 1), NormalizedRect.Full, clip));
+        var inside = new NormalizedRect(0.3, 0.1, 0.2, 0.2);
+        Assert.Equal((inside, NormalizedRect.Full), LayerGeometry.ClipTo(inside, NormalizedRect.Full, clip));
+
+        // The left half of a layer is outside: the right half of its picture is drawn, in the box.
+        var (placement, crop) = LayerGeometry.ClipTo(new NormalizedRect(0.15, 0, 0.2, 1), new NormalizedRect(0, 0, 1, 1), clip)!.Value;
+        Assert.Equal(0.25, placement.X, 6);
+        Assert.Equal(0.1, placement.Width, 6);
+        Assert.Equal(0.5, crop.X, 6);
+        Assert.Equal(0.5, crop.Width, 6);
+        Assert.Equal(1, crop.Height, 6);
     }
 
     [Fact]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
 using System.Windows.Threading;
 using Linkast.Core;
@@ -182,9 +182,12 @@ public sealed partial class MainViewModel
         }
     }
 
-    /// <summary>The scenes that go into a stream started from <paramref name="active"/>: its orientation, the active one first.</summary>
+    /// <summary>
+    /// The scenes that go into a stream started from <paramref name="active"/>: all of them, the active one
+    /// first. One of the other orientation is shown boxed in the stream's shape.
+    /// </summary>
     private IEnumerable<SceneLayout> StreamScenes(SceneLayout active) =>
-        Webcam.Layouts.Where(s => s.Id == active.Id).Concat(Webcam.Layouts.Where(s => s.Id != active.Id && s.Orientation == active.Orientation));
+        Webcam.Layouts.Where(s => s.Id == active.Id).Concat(Webcam.Layouts.Where(s => s.Id != active.Id));
 
     /// <summary>
     /// Every distinct capture of the stream's scenes, the active scene's first (shown; the others start
@@ -273,6 +276,10 @@ public sealed partial class MainViewModel
         {
             _pendingCapture = null;
             Webcam?.UpdateActiveSceneQuietly(s => s with { Capture = pending });
+
+            // The scene captures the new game only now: give it its fader (and level) before its sound is
+            // added, or it went in at 100 % with no fader until the next scene switch.
+            RefreshMixerChannels();
         }
 
         if (_engine is null || !IsActive || State == StreamState.Stopping || Webcam is null)

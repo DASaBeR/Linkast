@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 namespace Linkast.Core;
 
 /// <summary>Everything needed to run one stream.</summary>
@@ -56,6 +56,12 @@ public sealed record StreamSession(
     public int CanvasWidth { get; init; }
 
     public int CanvasHeight { get; init; }
+
+    /// <summary>
+    /// Where the starting scene goes on the canvas when it has the other orientation (a vertical scene with
+    /// bars beside it on a landscape stream), or null for all of it. Changed live with SetContentBoxAsync.
+    /// </summary>
+    public Camera.NormalizedRect? ContentBox { get; init; }
 }
 
 /// <summary>Raised when a secondary recording output fails while the primary session continues.</summary>

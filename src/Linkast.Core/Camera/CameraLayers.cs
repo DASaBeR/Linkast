@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 namespace Linkast.Core.Camera;
 
 /// <summary>
@@ -132,4 +132,11 @@ public interface ILiveSceneControl
     /// running. Returns false when no such canvas is active.
     /// </summary>
     Task<bool> SetCanvasLayoutAsync(string canvasName, CanvasLayout layout, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Draws the main canvas's layers inside <paramref name="box"/> (their placements are fractions of it)
+    /// and keeps the rest black: a scene of the other orientation, boxed in the stream's shape. Null fills
+    /// the canvas again. False when the engine can't box.
+    /// </summary>
+    Task<bool> SetContentBoxAsync(NormalizedRect? box, CancellationToken cancellationToken = default);
 }

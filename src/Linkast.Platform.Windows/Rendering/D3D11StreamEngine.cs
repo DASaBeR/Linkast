@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using Linkast.Core;
 using Linkast.Core.Audio;
 using Linkast.Core.Camera;
@@ -54,6 +55,9 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
     private readonly Lock _layoutLock = new();
     private SceneLayout _currentLayout = new();
     private volatile CanvasLayout? _verticalLayout;
+
+    // Where the active scene goes on the main canvas when it has another shape (boxed), or null.
+    private volatile StrongBox<NormalizedRect>? _contentBox;
 
     // What the running stream shows now, changed live and kept across automatic reconnects. A reconnect used
     // to rebuild everything from the session as it was at the start: layers dragged, hidden or switched while
@@ -171,6 +175,7 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
 
             _liveCaptures = null;
             _layoutApplied = false;
+            _contentBox = session.ContentBox is { } box ? new StrongBox<NormalizedRect>(box) : null;
             _verticalLayout = session.VerticalRecording?.Layout;
             _liveAudio.Clear();
             _liveGains.Clear();
@@ -567,7 +572,8 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 _logger,
                 cropsProvider: () => _layerCrops,
                 placementsProvider: () => _layerPlacements,
-                stackOrderProvider: () => _stackOrder);
+                stackOrderProvider: () => _stackOrder,
+                contentBoxProvider: () => _contentBox?.Value);
 
             _scheduler = scheduler;
 
@@ -1478,6 +1484,13 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
 
     public Task<bool> SetBaseAsync(NormalizedRect? placement, NormalizedRect crop, BaseFit fit, CancellationToken cancellationToken = default) =>
         SetCaptureAsync("capture", placement, crop, fit, cancellationToken);
+
+    public Task<bool> SetContentBoxAsync(NormalizedRect? box, CancellationToken cancellationToken = default)
+    {
+        NoteLiveChange("scene", box is { } b ? $"boxed at {b}" : "full canvas");
+        _contentBox = box is { } shown ? new StrongBox<NormalizedRect>(shown) : null;
+        return Task.FromResult(true);
+    }
 
     public Task<bool> SetCanvasLayoutAsync(string canvasName, CanvasLayout layout, CancellationToken cancellationToken = default)
     {

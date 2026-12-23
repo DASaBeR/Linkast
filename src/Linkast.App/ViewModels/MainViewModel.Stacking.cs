@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.ObjectModel;
 using Linkast.App.Services;
 using Linkast.Core.Camera;
@@ -63,7 +63,8 @@ public sealed partial class MainViewModel
     private IReadOnlyList<string> BuildStack(SceneLayout active)
     {
         var mediaIds = StreamScenes(active)
-            .Where(s => SceneMediaRenderer.StreamFile(s, (int)Webcam.CanvasWidth, (int)Webcam.CanvasHeight) is not null)
+            .Where(s => s.Media is not null && ShapedFor(s, (int)Webcam.CanvasWidth, (int)Webcam.CanvasHeight) is var (w, h)
+                && SceneMediaRenderer.StreamFile(s, w, h) is not null)
             .Select(s => SceneMediaLayerId(s.Id));
         return SceneStacking.BuildStack(mediaIds, [.. StreamScenes(active).Select(ShownOrder)]);
     }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
 using Linkast.Core;
 using Linkast.Core.Camera;
@@ -283,6 +283,43 @@ public class D3D11StreamEngineTests
             cropsProvider: () => crops);
 
         Assert.False(scheduler.IsRunning);
+    }
+
+    /// <summary>A boxed scene (a vertical scene on a landscape stream): its layers fill only the box, the bars stay black.</summary>
+    [Fact]
+    public async Task MediaOutputScheduler_draws_a_boxed_scene_with_black_bars()
+    {
+        using var deviceManager = new D3D11DeviceManager();
+        using var compositor = new D3D11SceneCompositor(deviceManager, 320, 180);
+        using var frameCache = new SourceFrameCache(deviceManager);
+        using var ms = new MemoryStream();
+
+        var white = new byte[16 * 16 * 4];
+        Array.Fill(white, (byte)255);
+        await using var image = new ImageD3D11SceneSource("bg", deviceManager, white, 16, 16);
+        var sources = new Dictionary<string, ID3D11SceneSource>(StringComparer.Ordinal) { ["bg"] = image };
+        var placements = new Dictionary<string, NormalizedRect>(StringComparer.Ordinal) { ["bg"] = NormalizedRect.Full };
+        var box = LayerGeometry.ContentBox(320, 180, 180, 320);
+
+        await using var scheduler = new MediaOutputScheduler(
+            compositor,
+            frameCache,
+            () => new SceneLayout(),
+            () => sources,
+            ms,
+            targetFps: 30,
+            placementsProvider: () => placements,
+            contentBoxProvider: () => box);
+
+        Assert.True(scheduler.RenderSingleFrame());
+        var frame = ms.ToArray();
+        Assert.True(frame.Length >= 320 * 180, $"frame of {frame.Length} bytes");
+
+        // Luma row in the middle: the bars (left and right edge) are black, the box's middle is white.
+        var row = 90 * 320;
+        Assert.True(frame[row + 10] < 40, $"left bar luma {frame[row + 10]}");
+        Assert.True(frame[row + 310] < 40, $"right bar luma {frame[row + 310]}");
+        Assert.True(frame[row + 160] > 200, $"box luma {frame[row + 160]}");
     }
 
     [Fact]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
 using Linkast.Core;
 using Linkast.Core.Audio;
@@ -859,6 +859,9 @@ public sealed partial class FfmpegStreamEngine : IStreamEngine, ILiveSceneContro
     {
         return MoveLayerAsyncCore(layerId, placement, cancellationToken);
     }
+
+    /// <summary>The FFmpeg engine's filter graph is fixed while it runs: a scene can't be boxed.</summary>
+    public Task<bool> SetContentBoxAsync(NormalizedRect? box, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
     public Task<bool> SetCanvasLayoutAsync(string canvasName, CanvasLayout layout, CancellationToken cancellationToken = default) =>
         Task.FromResult(false);
