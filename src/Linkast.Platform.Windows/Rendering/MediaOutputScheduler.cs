@@ -52,7 +52,7 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             CropsProvider = cropsProvider;
             StackOrderProvider = stackOrderProvider;
             FitsProvider = fitsProvider;
-            Targets = [.. targets];
+            _targets = [.. targets];
             _logger = logger;
         }
 
@@ -73,7 +73,15 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
 
         /// <summary>Where on this canvas the scene goes (a vertical scene boxed on a landscape stream), or null for all of it.</summary>
         public Func<NormalizedRect?>? ContentBoxProvider { get; }
-        public List<D3D11OutputTarget> Targets { get; }
+
+        // Replaced, never changed, so a recording can be attached while the render thread goes through it.
+        private volatile D3D11OutputTarget[] _targets;
+
+        public D3D11OutputTarget[] Targets => _targets;
+
+        public void AddTarget(D3D11OutputTarget target) => _targets = [.. _targets, target];
+
+        public void RemoveTarget(D3D11OutputTarget target) => _targets = [.. _targets.Where(t => !ReferenceEquals(t, target))];
 
         public bool HasAttachedTargets()
         {
@@ -138,7 +146,8 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
     private readonly D3D11SceneCompositor _compositor;
     private readonly SourceFrameCache _frameCache;
     private readonly Func<IReadOnlyDictionary<string, ID3D11SceneSource>> _sourcesProvider;
-    private readonly List<CanvasState> _canvases = [];
+    private readonly Lock _canvasesGate = new();
+    private volatile CanvasState[] _canvases = [];
     private readonly List<D3D11OutputTarget> _ownedTargets = [];
     private readonly int _targetFps;
     private readonly ILogger? _logger;
@@ -180,7 +189,7 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
         _targetFps = targetFps > 0 ? targetFps : 60;
         _logger = logger;
 
-        _canvases.Add(new CanvasState(
+        _canvases = [new CanvasState(
             "main",
             compositor,
             layoutProvider,
@@ -189,7 +198,7 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             stackOrderProvider,
             targets,
             logger,
-            contentBoxProvider: contentBoxProvider));
+            contentBoxProvider: contentBoxProvider)];
     }
 
     public MediaOutputScheduler(
@@ -234,23 +243,41 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             logger);
     }
 
-    /// <summary>Adds an output target to the main canvas before <see cref="Start"/> is called.</summary>
+    /// <summary>Adds an output target to the main canvas. It gets every frame from the next one on.</summary>
     public void AddTarget(D3D11OutputTarget target) => AddTarget("main", target);
 
-    /// <summary>Adds an output target to the named canvas before <see cref="Start"/> is called.</summary>
+    /// <summary>Adds an output target to the named canvas, also while running.</summary>
     internal void AddTarget(string canvasName, D3D11OutputTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        var canvas = _canvases.FirstOrDefault(c => string.Equals(c.Name, canvasName, StringComparison.Ordinal))
-            ?? throw new ArgumentException($"Unknown canvas '{canvasName}'.", nameof(canvasName));
-        canvas.Targets.Add(target);
+        lock (_canvasesGate)
+        {
+            var canvas = _canvases.FirstOrDefault(c => string.Equals(c.Name, canvasName, StringComparison.Ordinal))
+                ?? throw new ArgumentException($"Unknown canvas '{canvasName}'.", nameof(canvasName));
+            canvas.AddTarget(target);
+        }
     }
 
-    /// <summary>Adds an extra canvas to render from shared sources before <see cref="Start"/> is called.</summary>
+    /// <summary>Takes an output target off its canvas. A frame being written to it right now is still finished.</summary>
+    internal void RemoveTarget(D3D11OutputTarget target)
+    {
+        lock (_canvasesGate)
+        {
+            foreach (var canvas in _canvases)
+            {
+                canvas.RemoveTarget(target);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Adds an extra canvas to render from the shared sources, also while running; one of the same name is
+    /// replaced. A canvas without targets is not rendered.
+    /// </summary>
     internal void AddCanvas(SchedulerCanvas canvas)
     {
         ArgumentNullException.ThrowIfNull(canvas);
-        _canvases.Add(new CanvasState(
+        var added = new CanvasState(
             canvas.Name,
             canvas.Compositor,
             null,
@@ -259,7 +286,11 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             canvas.Stack,
             canvas.Targets,
             _logger,
-            canvas.Fits));
+            canvas.Fits);
+        lock (_canvasesGate)
+        {
+            _canvases = [.. _canvases.Where(c => !string.Equals(c.Name, canvas.Name, StringComparison.Ordinal)), added];
+        }
     }
 
     internal Func<IReadOnlyDictionary<string, NormalizedRect>>? PlacementsProviderOf(string canvasName) =>
@@ -452,10 +483,11 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
     public bool RenderSingleFrame()
     {
         var sources = _sourcesProvider();
-        var snapshots = new List<(CanvasState Canvas, SceneLayout? Layout, IReadOnlyDictionary<string, NormalizedRect>? Placements, IReadOnlyDictionary<string, NormalizedRect>? Crops, IReadOnlyList<string>? StackOrder, IReadOnlyDictionary<string, BaseFit>? Fits)>(_canvases.Count);
+        var canvases = _canvases;
+        var snapshots = new List<(CanvasState Canvas, SceneLayout? Layout, IReadOnlyDictionary<string, NormalizedRect>? Placements, IReadOnlyDictionary<string, NormalizedRect>? Crops, IReadOnlyList<string>? StackOrder, IReadOnlyDictionary<string, BaseFit>? Fits)>(canvases.Length);
         var keysNeeded = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var canvas in _canvases)
+        foreach (var canvas in canvases)
         {
             if (!canvas.HasAttachedTargets())
             {
@@ -518,7 +550,7 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
     public void RenderSingleFrame(D3D11OutputTarget only)
     {
         ArgumentNullException.ThrowIfNull(only);
-        var canvas = _canvases.FirstOrDefault(c => c.Targets.Contains(only)) ?? _canvases[0];
+        var canvas = _canvases.FirstOrDefault(c => Array.IndexOf(c.Targets, only) >= 0) ?? _canvases[0];
         var sources = _sourcesProvider();
         var layout = canvas.LayoutProvider?.Invoke();
         var placements = canvas.PlacementsProvider?.Invoke();
@@ -717,12 +749,17 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             return;
         }
 
+        if (source.CoversPlacement)
+        {
+            fit = BaseFit.Fill;
+        }
+
         var (tex, srv, _, _) = _frameCache.AcquireWithSrv(key);
         if (source.State != SceneSourceState.Lost)
         {
             var drawPlacement = placement;
             var drawCrop = crop;
-            if (fit is { } captureFit && IsCapture(source))
+            if (fit is { } captureFit && (IsCapture(source) || source.CoversPlacement))
             {
                 var (srcW, srcH) = _frameCache.GetSize(key);
                 if (srcW > 0 && srcH > 0)
@@ -750,7 +787,7 @@ public sealed partial class MediaOutputScheduler : IAsyncDisposable
             {
                 compositor.DrawLayer(tex, drawPlacement, drawCrop);
             }
-            else if (IsCapture(source))
+            else if (IsCapture(source) || source.CoversPlacement)
             {
                 DrawBlackClipped(compositor, placement, clip); // started, no picture yet
             }

@@ -9,12 +9,24 @@ public enum RecordingQuality
     Custom,
 }
 
+/// <summary>The kind of file a recording is.</summary>
+public enum RecordingFormat
+{
+    /// <summary>Matroska: opens in most players, but not in every video editor.</summary>
+    Mkv,
+
+    /// <summary>
+    /// MP4: opens in every video editor. Written in pieces that are joined when the recording ends, so a file
+    /// cut short (power loss, a crash) still plays up to its last seconds, unlike an ordinary MP4.
+    /// </summary>
+    Mp4,
+}
+
 /// <summary>Where and how a session is recorded to a local file.</summary>
 /// <param name="Folder">An existing or creatable absolute folder. Files are named by start time.</param>
 public sealed record RecordingSpec(string Folder)
 {
-    /// <summary>After the session, each MKV file is copied into an MP4 (no re-encode) and the MKV removed.</summary>
-    public bool RemuxToMp4 { get; init; }
+    public RecordingFormat Format { get; init; }
 
     /// <summary>
     /// Null: the file is written by the stream's own encoder (same picture, same bitrate, no extra cost).
@@ -26,30 +38,29 @@ public sealed record RecordingSpec(string Folder)
 /// <summary>A second, vertical canvas recorded next to the stream.</summary>
 public sealed record VerticalRecordingSpec(string Folder, EncoderSettings Encoder, Camera.CanvasLayout Layout)
 {
-    /// <summary>After the session, the vertical MKV file is copied into an MP4 (no re-encode) and the MKV removed.</summary>
-    public bool RemuxToMp4 { get; init; }
+    public RecordingFormat Format { get; init; }
 }
 
 public static class RecordingFiles
 {
-    public const string Extension = ".mkv";
+    public static string ExtensionOf(RecordingFormat format) => format == RecordingFormat.Mp4 ? ".mp4" : ".mkv";
 
     /// <summary>
-    /// A new, unused file name in <paramref name="folder"/>, for example "Linkast 2026-10-25 21-04-09.mkv",
-    /// or "Linkast 2026-10-25 21-04-09 vertical.mkv" when <paramref name="suffix"/> is given.
-    /// MKV is written while recording because it stays playable if Linkast or the PC stops suddenly.
+    /// A new, unused file name in <paramref name="folder"/>, for example "Linkast 2026-10-25 21-04-09.mp4",
+    /// or "Linkast 2026-10-25 21-04-09 vertical.mp4" when <paramref name="suffix"/> is given.
     /// </summary>
-    public static string NewPath(string folder, DateTime localNow, string? suffix = null)
+    public static string NewPath(string folder, DateTime localNow, string? suffix = null, RecordingFormat format = RecordingFormat.Mkv)
     {
+        var extension = ExtensionOf(format);
         ArgumentException.ThrowIfNullOrEmpty(folder);
         var timestamp = localNow.ToString("yyyy-MM-dd HH-mm-ss", CultureInfo.InvariantCulture);
         var stem = string.IsNullOrWhiteSpace(suffix)
             ? $"Linkast {timestamp}"
             : $"Linkast {timestamp} {suffix.Trim()}";
-        var path = Path.Combine(folder, stem + Extension);
+        var path = Path.Combine(folder, stem + extension);
         for (var n = 2; File.Exists(path); n++)
         {
-            path = Path.Combine(folder, $"{stem} ({n.ToString(CultureInfo.InvariantCulture)}){Extension}");
+            path = Path.Combine(folder, $"{stem} ({n.ToString(CultureInfo.InvariantCulture)}){extension}");
         }
 
         return path;

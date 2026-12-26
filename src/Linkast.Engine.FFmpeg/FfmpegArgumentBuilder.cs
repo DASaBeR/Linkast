@@ -250,11 +250,11 @@ public static class FfmpegArgumentBuilder
     public const int MaxCaptures = 4;
 
     /// <summary>
-    /// The output: FLV to the relay, a Matroska file, or both through the <c>tee</c> muxer so the
+    /// The output: FLV to the relay, a recording file, or both through the <c>tee</c> muxer so the
     /// picture is encoded once. A failing recording (disk full) never stops the stream; a failing
     /// stream ends the attempt as before, and the reconnect starts a new file.
     /// </summary>
-    private static List<string> OutputArgs(string? publishUrl, string? tcUrl, string? recordingPath)
+    private static IReadOnlyList<string> OutputArgs(string? publishUrl, string? tcUrl, string? recordingPath)
     {
         if (recordingPath is null)
         {
@@ -270,7 +270,7 @@ public static class FfmpegArgumentBuilder
 
         if (publishUrl is null)
         {
-            return ["-f", "matroska", recordingPath];
+            return RecordingFileArgs(recordingPath);
         }
 
         var stream = new StringBuilder("[f=flv:flvflags=no_duration_filesize");
@@ -280,11 +280,22 @@ public static class FfmpegArgumentBuilder
         }
 
         stream.Append(']').Append(TeeEscape(publishUrl));
-        var file = "[f=matroska:onfail=ignore]" + TeeEscape(recordingPath);
+        var file = (IsMp4(recordingPath) ? "[f=mp4:movflags=+hybrid_fragmented+delay_moov:onfail=ignore]" : "[f=matroska:onfail=ignore]") + TeeEscape(recordingPath);
 
         // Both formats need the codec headers up front, which the tee muxer can't ask for per output.
         return ["-flags", "+global_header", "-f", "tee", stream + "|" + file];
     }
+
+    private static bool IsMp4(string path) => path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The end of the command for a recording file. An MP4 is written in fragments that are turned into an
+    /// ordinary MP4 when the recording ends: editors read it like any other, and one cut short still plays.
+    /// delay_moov: the sound's lead-in is noted in the file instead of making the first picture longer, which
+    /// editors would take for a variable frame rate.
+    /// </summary>
+    internal static IReadOnlyList<string> RecordingFileArgs(string path) =>
+        IsMp4(path) ? ["-f", "mp4", "-movflags", "+hybrid_fragmented+delay_moov", path] : ["-f", "matroska", path];
 
     private const char Backslash = (char)0x5C;
     private const char Quote = (char)0x27;
@@ -698,9 +709,9 @@ public static class FfmpegArgumentBuilder
         _ => throw new NotSupportedException(),
     };
 
-    private static void ValidateRecordingPath(string path)
+    internal static void ValidateRecordingPath(string path)
     {
-        if (!Path.IsPathFullyQualified(path) || !path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)
+        if (!Path.IsPathFullyQualified(path) || !(path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) || IsMp4(path))
             || path.Any(char.IsControl) || path.Contains('|', StringComparison.Ordinal) || path.StartsWith('-'))
         {
             throw new StreamFailureException(new StreamError(ErrorCategory.Configuration, "recording.path", "The recording file name is not valid."));
@@ -718,7 +729,7 @@ public static class FfmpegArgumentBuilder
         }
     }
 
-    private static void ValidateMediaFilePath(string? path)
+    internal static void ValidateMediaFilePath(string? path)
     {
         if (path is null || !Path.IsPathFullyQualified(path) || path.Any(char.IsControl) || path.StartsWith('-'))
         {

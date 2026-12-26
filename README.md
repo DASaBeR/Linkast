@@ -37,7 +37,7 @@ It is made for streamers who find OBS Studio too complicated: fewer settings, cl
 - **Scenes that switch instantly while live:** Starting soon, Gaming, Just chatting, Be right back and Ending are ready to use, and you can add your own. Each scene has its own game or screen, cameras, overlays, background (a branded card, a picture or a looping video) and sounds.
 - **Starting soon and Ending automation:** Go live can start on your Starting soon scene, and End stream can show a goodbye scene first and then end by itself.
 - **Game capture, window capture and screen capture** with Windows Graphics Capture or Desktop Duplication, and a warning with a one-click fix when a game would capture as black.
-- **Record to your PC** alone or while streaming — with a single encode for both, at a different recording quality, or simultaneously to a second vertical (9:16) file for Shorts, Reels and TikTok. Recordings are crash-safe MKV, with an optional MP4 copy.
+- **Record to your PC** alone or while streaming — with a single encode for both, at a different recording quality, or simultaneously to a second vertical (9:16) file for Shorts, Reels and TikTok. Start and stop it as often as you like without touching the stream; every start makes a new file. Recordings are MP4 files that open in video editors and survive a crash, or MKV if you prefer.
 - **Find the best settings:** Linkast tests your encoders and your upload speed, then suggests resolution, frame rate and bitrate.
 - **Import from OBS Studio:** your server and key, quality, capture, cameras, alerts, pictures, audio, recordings and network adapter, item by item.
 
@@ -131,7 +131,7 @@ Yes. Webcam Studio blurs, removes or replaces your background with a local AI mo
 Yes, and this is what Linkast was built for. Choose the network for your stream on the Network tab, for example a tethered phone or a 5G modem, while your game and other apps keep using your normal connection.
 
 **Can I record without going live?**
-Yes. Press **Record** to save to a file on your PC, or turn on *Also record when I go live* to keep a copy of every stream.
+Yes. Press **Record** to save to a file on your PC, before, during or after a stream, or turn on *Also record when I go live* to keep a copy of every stream.
 
 **Does Linkast collect any data?**
 No. There is no account, no cloud and no telemetry. The only network traffic besides your stream is the update check on GitHub and the web overlays you add yourself.

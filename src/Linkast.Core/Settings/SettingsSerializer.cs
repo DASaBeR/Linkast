@@ -257,6 +257,7 @@ public static class SettingsSerializer
                 VideoBitrateKbps = Math.Clamp(stream.VideoBitrateKbps, 200, 100_000),
                 KeyframeIntervalSeconds = Math.Clamp(stream.KeyframeIntervalSeconds, 1, 10),
                 AudioBitrateKbps = Math.Clamp(stream.AudioBitrateKbps, 32, 512),
+                RecordingFormat = Enum.IsDefined(stream.RecordingFormat) ? stream.RecordingFormat : RecordingFormat.Mp4,
                 RecordingQuality = Enum.IsDefined(stream.RecordingQuality) ? stream.RecordingQuality : RecordingQuality.SameAsStream,
                 RecordingWidth = ClampMultipleOf4(stream.RecordingWidth, SessionValidator.MinWidth, SessionValidator.MaxWidth),
                 RecordingHeight = ClampEven(stream.RecordingHeight, SessionValidator.MinHeight, SessionValidator.MaxHeight),

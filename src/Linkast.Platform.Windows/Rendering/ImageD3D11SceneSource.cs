@@ -32,6 +32,8 @@ public sealed partial class ImageD3D11SceneSource : ID3D11SceneSource, IAsyncDis
 
     public string Id => Key;
 
+    public bool CoversPlacement { get; init; }
+
     public SceneSourceState State => _disposed ? SceneSourceState.Lost : SceneSourceState.Capturing;
 
     public event EventHandler<SceneSourceState>? StateChanged;

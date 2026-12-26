@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Globalization;
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -34,6 +35,43 @@ public static class SceneMediaRenderer
         }
     }
 
+    private static readonly Dictionary<string, (string Title, string? Subtitle)> DrawnCards = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, ImageSource?> Stills = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The first picture of a video, shown in the preview until the video plays there, and instead of it when
+    /// Windows can't play the file (MKV and WebM often): FFmpeg, which plays it in the stream, always can.
+    /// Null until it is ready; <paramref name="ready"/> is then called.
+    /// </summary>
+    public static ImageSource? VideoStill(string? ffmpegPath, string video, Action ready)
+    {
+        if (ffmpegPath is null || Stills.TryGetValue(video, out var still))
+        {
+            return ffmpegPath is null ? null : Stills[video];
+        }
+
+        Stills[video] = null; // asked for once
+        _ = LoadAsync();
+        return null;
+
+        async Task LoadAsync()
+        {
+            if (await Linkast.Engine.FFmpeg.MediaProbe.FirstPictureAsync(ffmpegPath, video) is not { Length: > 0 } png)
+            {
+                return;
+            }
+
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.StreamSource = new MemoryStream(png);
+            image.EndInit();
+            image.Freeze();
+            Stills[video] = image;
+            ready();
+        }
+    }
+
     /// <summary>The video the preview plays on a loop, or null.</summary>
     public static string? PreviewVideo(SceneMedia? media) =>
         media is { Kind: SceneMediaKind.Video, Path: { Length: > 0 } path } && File.Exists(path) ? path : null;
@@ -52,15 +90,26 @@ public static class SceneMediaRenderer
             case { Kind: SceneMediaKind.Picture, Path: { Length: > 0 } picture } when File.Exists(picture):
                 return (picture, false);
             case { Kind: SceneMediaKind.Card } card:
+                // Drawn once per text and size: this is asked for often, and a running stream may be reading
+                // the file, so a finished one is never written over with the same picture.
+                var file = Path.Combine(CardFolder, string.Create(CultureInfo.InvariantCulture, $"{scene.Id:N}-{canvasWidth}x{canvasHeight}.png"));
+                if (DrawnCards.TryGetValue(file, out var drawn) && drawn == (card.Title, card.Subtitle) && File.Exists(file))
+                {
+                    return (file, false);
+                }
+
                 Directory.CreateDirectory(CardFolder);
-                var file = Path.Combine(CardFolder, $"{scene.Id:N}.png");
                 var bitmap = OverlayRenderer.RenderAwayCard(canvasWidth, canvasHeight, card.Title, card.Subtitle);
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using (var stream = File.Create(file))
+                var partial = file + ".part";
+                using (var stream = File.Create(partial))
                 {
                     encoder.Save(stream);
                 }
+
+                File.Move(partial, file, overwrite: true);
+                DrawnCards[file] = (card.Title, card.Subtitle);
 
                 return (file, false);
             default:

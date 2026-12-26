@@ -295,8 +295,8 @@ public sealed class DestinationMemoryTests : IDisposable
         Assert.Equal("Spotify", fader.Name);
         Assert.Empty(vm1.AppAudioChoices); // added apps leave the list
 
-        // Desktop audio carries Spotify too: the tab warns until Desktop audio is muted.
-        Assert.True(vm1.AppAudioHeardTwice);
+        // Desktop audio leaves Spotify out. Only where Windows can't do that does the tab warn, until Desktop audio is muted.
+        Assert.Equal(!vm1.DesktopExcludesLinkast, vm1.AppAudioHeardTwice);
         vm1.Mixer.Get(AudioChannels.System)!.Muted = true;
         Assert.False(vm1.AppAudioHeardTwice);
 

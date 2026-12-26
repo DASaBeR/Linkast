@@ -366,6 +366,16 @@ public sealed partial class UnifiedAudioMixer : IAsyncDisposable, ILiveAudioCont
             return;
         }
 
+        if (source is SystemAudioSource { ExcludeProcessId: not null })
+        {
+            _desktop = (state, (SystemAudioSource)source);
+            if (_desktopWithout.Count > 0)
+            {
+                state.SetRest(new DesktopRest(_hub, _desktopWithout, _logger));
+                return;
+            }
+        }
+
         try
         {
             var tap = source switch
@@ -386,6 +396,82 @@ public sealed partial class UnifiedAudioMixer : IAsyncDisposable, ILiveAudioCont
             }
             _channels.TryRemove(channelName, out _);
             throw;
+        }
+    }
+
+    // Desktop audio that leaves Linkast out, and the programs it leaves out as well (they have their own channels).
+    private (ChannelState State, SystemAudioSource Source)? _desktop;
+    private IReadOnlyList<string> _desktopWithout = [];
+    private readonly Lock _desktopGate = new();
+
+    /// <summary>
+    /// Leaves <paramref name="programs"/> ("Spotify.exe") out of desktop audio, as they are mixed on channels of
+    /// their own. None: desktop audio is one capture again. An output device chosen by hand can't leave
+    /// programs out; that returns false.
+    /// </summary>
+    public Task<bool> SetDesktopWithoutAsync(IReadOnlyList<string> programs, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(programs);
+        lock (_desktopGate)
+        {
+            var same = programs.Count == _desktopWithout.Count && !programs.Except(_desktopWithout, StringComparer.OrdinalIgnoreCase).Any();
+            _desktopWithout = [.. programs];
+            if (_desktop is not { } desktop || _disposed)
+            {
+                return Task.FromResult(_desktop is not null || !_isRunning);
+            }
+
+            if (same)
+            {
+                return Task.FromResult(true);
+            }
+
+            var state = desktop.State;
+            if (programs.Count == 0)
+            {
+                try
+                {
+                    state.ReplaceTap(_hub.SubscribeProcess(desktop.Source.ExcludeProcessId!.Value, false, (d, s) => state.EnqueueData(d, s)));
+                }
+                catch (StreamFailureException ex)
+                {
+                    if (_logger is not null)
+                    {
+                        LogAddSourceFailed(_logger, state.Name, ex);
+                    }
+
+                    return Task.FromResult(false);
+                }
+
+                state.SetRest(null);
+            }
+            else if (state.Rest is { } rest)
+            {
+                rest.Without = _desktopWithout;
+            }
+            else
+            {
+                state.SetRest(new DesktopRest(_hub, _desktopWithout, _logger));
+                state.ReplaceTap(null);
+            }
+
+            return Task.FromResult(true);
+        }
+    }
+
+    /// <summary>Adds a channel whose sound is handed over with <see cref="Push"/> (a scene's video).</summary>
+    public void AddPushedSource(string channelName, double initialGain)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelName);
+        _channels.TryAdd(channelName, new ChannelState(channelName, initialGain, this));
+    }
+
+    /// <summary>Hands over sound (48 kHz stereo float) for a channel of <see cref="AddPushedSource"/>.</summary>
+    public void Push(string channelName, ReadOnlySpan<byte> pcm)
+    {
+        if (_channels.TryGetValue(channelName, out var state))
+        {
+            state.EnqueueData(pcm, silent: false);
         }
     }
 
@@ -736,11 +822,23 @@ public sealed partial class UnifiedAudioMixer : IAsyncDisposable, ILiveAudioCont
             set => _gain = value;
         }
 
+        private DesktopRest? _rest;
+
+        /// <summary>For desktop audio that leaves programs out: where its sound comes from instead of <see cref="Tap"/>.</summary>
+        public DesktopRest? Rest => Volatile.Read(ref _rest);
+
+        public void SetRest(DesktopRest? rest) => Interlocked.Exchange(ref _rest, rest)?.Dispose();
+
         /// <summary>Sound waiting to be mixed.</summary>
         public TimeSpan BufferedDuration
         {
             get
             {
+                if (Rest is { } rest)
+                {
+                    return rest.Buffered;
+                }
+
                 lock (_gate)
                 {
                     return _buffer.Buffered;
@@ -881,7 +979,7 @@ public sealed partial class UnifiedAudioMixer : IAsyncDisposable, ILiveAudioCont
             lock (_gate)
             {
                 Span<float> slice = stackalloc float[SamplesPerSlice];
-                if (!_buffer.TryRead(slice))
+                if (!(Rest is { } rest ? rest.TryRead(slice) : _buffer.TryRead(slice)))
                 {
                     return false;
                 }
@@ -915,13 +1013,18 @@ public sealed partial class UnifiedAudioMixer : IAsyncDisposable, ILiveAudioCont
 
         public void DiscardSlice()
         {
+            Rest?.Discard(SamplesPerSlice / TargetChannels);
             lock (_gate)
             {
                 _buffer.Discard(SamplesPerSlice / TargetChannels);
             }
         }
 
-        public void Dispose() => ReplaceTap(null);
+        public void Dispose()
+        {
+            ReplaceTap(null);
+            SetRest(null);
+        }
     }
 
     [LoggerMessage(LogLevel.Warning, "Audio was {Lag:0} ms behind the picture (its output was blocked); {Silence:0} ms of silence keep it in step, then the {Waiting:0} ms of sound still waiting.")]

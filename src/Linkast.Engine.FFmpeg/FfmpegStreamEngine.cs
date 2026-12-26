@@ -400,7 +400,7 @@ public sealed partial class FfmpegStreamEngine : IStreamEngine, ILiveSceneContro
                     return new StreamError(ErrorCategory.Configuration, "recording.folder", "The recordings folder can't be created. Choose another folder.", _redactor.Redact(ex.Message));
                 }
 
-                recordingPath = RecordingFiles.NewPath(recording.Folder, _time.GetLocalNow().DateTime);
+                recordingPath = RecordingFiles.NewPath(recording.Folder, _time.GetLocalNow().DateTime, format: recording.Format);
             }
 
             var jobAudio = new List<AudioJobInput>();

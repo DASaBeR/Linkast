@@ -30,3 +30,20 @@ Putting multiple outputs into a single FFmpeg process couples their lifetimes: a
 - **Extra hardware encodes:** Each active extra output consumes an additional GPU encode session, an NV12 GPU-to-CPU readback, and an `ffmpeg.exe` process. Consumer GPUs enforce a concurrent encode session limit (surfaced via `ErrorClassifier` as `encoder.nvenc.session`). Using a software encoder (`libx264`) for multiple outputs significantly increases CPU load.
 - **Width divisibility:** The GPU NV12 compute shader packs 4 luma pixels per `uint`; widths must be divisible by 4 (`SessionValidator` enforces `encoder.resolution.width4`, and 480p uses `852×480`).
 - **Attempt-scoped lifetime (version 1):** Secondary recordings are started after the primary handshake and closed when the attempt ends. A network reconnect closes the current MKV files and starts new ones on the next attempt.
+
+---
+
+## Update: recordings that start and stop while live
+
+The attempt-scoped version above made recording part of going live. Recordings are now separate from the stream:
+
+| Concern | Decision | Why |
+|---|---|---|
+| **Start and stop** | **`ILiveRecordingControl` on the running engine.** The main and the vertical recording can each start and stop at any time; every start makes a new file, and `RecordingSaved` is raised as soon as that file is complete. | Several clips from one stream, without a restart that viewers would see. |
+| **"Same as stream"** | **A copy of the stream's own encoded data (`StreamCopyRecording`), not `tee`.** The buffered output hands every FLV tag to a second FFmpeg that only repackages it, beginning at the next key frame. | `tee` outputs are fixed when FFmpeg starts. A copy costs almost nothing and can begin and end by itself. |
+| **Starting without a gap** | **Queued pipes (`QueuedPipeStream`).** A recording's pictures and sound are queued while its FFmpeg starts. A picture queue that is full repeats its newest picture, so the count, and with it the sound, stays in step. | The render loop must never wait for a recording. |
+| **File type** | **MP4 by default (`hybrid_fragmented` + `delay_moov`), or MKV.** The file is written in fragments and finished as an ordinary MP4 with a constant frame rate. | Video editors often refuse MKV or a variable frame rate. A file cut short by a crash still plays. |
+| **Layers added while live** | **`AddLayers` and `SetStack`.** Cameras, overlays and scene backgrounds set up during the stream join it. Scene videos are decoded by FFmpeg (`LoopingVideoDecoder`) only while a canvas shows them. | A vertical scene or a new background no longer waits for the next stream. |
+| **Desktop audio** | **`DesktopRest` captures every other program by itself when apps have their own fader.** | Windows can leave only one program out of its desktop capture, so each app would otherwise be heard twice. |
+
+A reconnect still finishes the files and starts new ones.

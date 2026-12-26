@@ -272,6 +272,61 @@ public sealed class AudioLevelMonitor(AudioCaptureHub hub, AudioLevelBus bus, bo
         Open($"process:{processId.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{include}",
             handler => hub.SubscribeProcess(processId, include, handler), "This sound can't be metered: ");
 
+    /// <summary>
+    /// Starts (or switches) metering of desktop audio without Linkast and <paramref name="programs"/>, as the
+    /// stream has it when those have faders of their own.
+    /// </summary>
+    public void StartDesktopWithout(IReadOnlyList<string> programs)
+    {
+        ArgumentNullException.ThrowIfNull(programs);
+        if (_rest is not null)
+        {
+            if (!programs.SequenceEqual(_rest.Without, StringComparer.OrdinalIgnoreCase))
+            {
+                _rest.Without = programs;
+            }
+
+            return;
+        }
+
+        Stop();
+        var rest = new DesktopRest(hub, programs);
+        _rest = rest;
+        bus.Active = true;
+        Problem = null;
+        var slice = new float[SliceFrames * 2];
+        var reading = 0;
+        var quietTicks = 0;
+        _restTimer = new Timer(
+            _ =>
+            {
+                if (Interlocked.Exchange(ref reading, 1) == 1)
+                {
+                    return;
+                }
+
+                // As many slices as came in since the last tick. None for a while is silence.
+                for (var i = 0; i < 20 && rest.TryRead(slice); i++)
+                {
+                    bus.Meter.Process(slice, TimeSpan.FromSeconds((double)SliceFrames / 48000));
+                    quietTicks = 0;
+                }
+
+                if (++quietTicks > 5)
+                {
+                    Array.Clear(slice);
+                    bus.Meter.Process(slice, TimeSpan.FromMilliseconds(20));
+                }
+
+                Volatile.Write(ref reading, 0);
+            },
+            null, TimeSpan.Zero, TimeSpan.FromMilliseconds(20));
+    }
+
+    private const int SliceFrames = 480;
+    private DesktopRest? _rest;
+    private Timer? _restTimer;
+
     private void Open(string source, Func<AudioDataHandler, AudioTap> subscribe, string problemPrefix)
     {
         if (_tap is not null && _source == source)
@@ -309,6 +364,10 @@ public sealed class AudioLevelMonitor(AudioCaptureHub hub, AudioLevelBus bus, bo
         _tap?.Dispose();
         _tap = null;
         _source = null;
+        _restTimer?.Dispose();
+        _restTimer = null;
+        _rest?.Dispose();
+        _rest = null;
         bus.Active = false;
         bus.Meter.Reset();
     }

@@ -10,6 +10,12 @@ namespace Linkast.Platform.Windows.Rendering;
 public interface ID3D11SceneSource : ISceneSource
 {
     /// <summary>
+    /// True for a scene's background: it fills its place at its own shape (what sticks out is cut off, nothing
+    /// is stretched), and is black until its first picture is there.
+    /// </summary>
+    bool CoversPlacement => false;
+
+    /// <summary>
     /// Acquires the most recent GPU texture for composition.
     /// If no new frame has arrived, returns the latest cached texture (or null if unavailable).
     /// </summary>

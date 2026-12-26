@@ -200,6 +200,7 @@ public sealed class SceneEditor : UserControl
             _sceneVideo.Position = TimeSpan.Zero;
             _sceneVideo.Play();
         };
+        _sceneVideo.MediaFailed += (_, _) => _sceneVideo.Visibility = Visibility.Collapsed; // its first picture stays (the stream plays it with FFmpeg)
         _canvas.Children.Add(_sceneMedia);
         _canvas.Children.Add(_vGuide);
         _canvas.Children.Add(_hGuide);
@@ -494,7 +495,7 @@ public sealed class SceneEditor : UserControl
     {
         _sceneMedia.Width = CanvasWidth;
         _sceneMedia.Height = CanvasHeight;
-        _sceneImage.Source = SceneVideo is null ? SceneBackground : null;
+        _sceneImage.Source = SceneBackground; // for a video: its first picture, under it
         _sceneMedia.Visibility = SceneVideo is not null || SceneBackground is not null ? Visibility.Visible : Visibility.Collapsed;
 
         var wanted = IsLoaded ? SceneVideo : null;
@@ -506,6 +507,7 @@ public sealed class SceneEditor : UserControl
         StopVideo();
         if (wanted is not null && Uri.TryCreate(wanted, UriKind.Absolute, out var uri))
         {
+            _sceneVideo.Visibility = Visibility.Visible;
             _sceneVideo.Source = uri;
             _sceneVideo.Play();
             _playing = wanted;

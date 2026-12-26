@@ -42,6 +42,11 @@ internal sealed partial class BufferedOutputLease : IOutputLease
     private readonly Lock _backlogGate = new();
     private readonly SemaphoreSlim _available = new(0);
     private bool _inputDone;
+
+    // Guarded by _backlogGate: the codecs' setup so far (a copy that starts later needs it), and who is copying.
+    private readonly List<byte[]> _headers = [];
+    private StreamCopyRecording? _copy;
+    private readonly TaskCompletionSource _inputCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private FfmpegProcess? _sender;
@@ -56,6 +61,27 @@ internal sealed partial class BufferedOutputLease : IOutputLease
     {
         _inner = inner;
         _logger = logger;
+        _backlog.OnTag = (tag, isHeader, isKeyFrame) =>
+        {
+            if (isHeader)
+            {
+                _headers.Add(tag);
+            }
+
+            _copy?.OnTag(tag, isKeyFrame, _headers);
+        };
+    }
+
+    /// <summary>Completes when everything the encoder wrote has been taken (it ended).</summary>
+    public Task InputCompleted => _inputCompleted.Task;
+
+    /// <summary>Copies the stream into <paramref name="recording"/> from the next key frame on; null stops copying.</summary>
+    public void CopyTo(StreamCopyRecording? recording)
+    {
+        lock (_backlogGate)
+        {
+            _copy = recording;
+        }
     }
 
     /// <summary>Where the encoding FFmpeg writes its FLV (no RTMP: nothing to answer, so no waiting).</summary>
@@ -250,6 +276,7 @@ internal sealed partial class BufferedOutputLease : IOutputLease
                 _inputDone = true;
             }
 
+            _inputCompleted.TrySetResult();
             Signal();
         }
     }

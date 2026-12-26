@@ -107,9 +107,11 @@ public sealed partial class MainViewModel
             return;
         }
 
+        _ = AddMissingLayersLiveAsync();
         QueueLiveVerticalLayout();
     }
 
+    /// <summary>Says so when something of the vertical scene can't be in the recording.</summary>
     private void UpdateVerticalLiveSourceNote()
     {
         if (VerticalPreview is null)
@@ -123,27 +125,9 @@ public sealed partial class MainViewModel
             return;
         }
 
-        foreach (var layerId in vScene.CameraPlacements.Keys)
-        {
-            if (Webcam.Layers.FirstOrDefault(l => l.LayerId == layerId)?.HasCamera == true && !_liveCameraIds.Contains(layerId))
-            {
-                VerticalPreview.LiveSourceNote = "This camera joins the vertical recording next time you go live.";
-                return;
-            }
-        }
-
-        foreach (var overlayId in vScene.Overlays.Keys)
-        {
-            if (!_liveLayerIds.Contains(overlayId))
-            {
-                VerticalPreview.LiveSourceNote = "This overlay joins the vertical recording next time you go live.";
-                return;
-            }
-        }
-
         if (vScene.ShowCapture && Resolve(CaptureOf(vScene)) is { } cap && !_liveCaptures.Any(c => c.Key == cap.Key))
         {
-            VerticalPreview.LiveSourceNote = "This game or display joins the vertical recording next time you go live.";
+            VerticalPreview.LiveSourceNote = "This game or display isn't in the vertical recording: too many different ones are captured. Let two scenes share one.";
             return;
         }
 
@@ -191,7 +175,7 @@ public sealed partial class MainViewModel
         }
 
         _lastVerticalLayoutSentTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        var layout = BuildSceneCanvasLayout(scene, SelectedVerticalSize.Width, SelectedVerticalSize.Height);
+        var layout = BuildSceneCanvasLayout(scene, _liveVerticalSize.Width, _liveVerticalSize.Height);
         _ = _engine.SetCanvasLayoutAsync("vertical", layout);
     }
 
@@ -243,7 +227,7 @@ public sealed partial class MainViewModel
     }
 
     public string RecordButtonTooltip =>
-        $"{RecordButtonSummary}. Save to a file without going live. To record streams too, turn on 'Also record when I go live' in the Recording tab.";
+        $"{RecordButtonSummary}. Saves to a file, with or without a stream. Each start makes a new file.";
 
     internal void NotifyRecordingSummaryChanged()
     {
@@ -332,7 +316,7 @@ public sealed partial class MainViewModel
             w,
             h,
             SelectedFrameRate,
-            VerticalRecordingBitrateKbps,
+            Math.Clamp(VerticalRecordingBitrateKbps, 200, 100_000),
             KeyframeIntervalSeconds,
             RateControl.VariableBitrate,
             preset,
@@ -340,7 +324,7 @@ public sealed partial class MainViewModel
 
         return new VerticalRecordingSpec(RecordingFolder, encoder, layout)
         {
-            RemuxToMp4 = RemuxRecordingsToMp4,
+            Format = SelectedRecordingFormat.Format,
         };
     }
 
@@ -415,14 +399,12 @@ public sealed partial class MainViewModel
     /// </summary>
     private void AppendVerticalSources(
         SceneLayout verticalScene,
-        VerticalRecordingSpec verticalSpec,
+        int vw,
+        int vh,
         List<CameraLayerBinding> cameras,
         List<OverlayLayerBinding> overlays,
         List<MediaLayerBinding> media)
     {
-        var vw = verticalSpec.Encoder.Width;
-        var vh = verticalSpec.Encoder.Height;
-
         foreach (var (layerId, rect) in verticalScene.CameraPlacements)
         {
             if (cameras.Any(c => string.Equals(c.Layer.LayerId, layerId, StringComparison.Ordinal)))

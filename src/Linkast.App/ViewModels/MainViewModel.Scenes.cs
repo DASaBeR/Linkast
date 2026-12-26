@@ -43,7 +43,6 @@ public sealed partial class MainViewModel
     private readonly Dictionary<string, double> _channelVolumes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _mutedChannels = new(StringComparer.Ordinal);
     private readonly HashSet<string> _liveCameraIds = new(StringComparer.Ordinal);
-    private bool _liveHasScenesMedia;
     private bool _applyingSceneMutes;
     private Guid? _sceneBeforeBreak;
     private DispatcherTimer? _endingTimer;
@@ -215,14 +214,22 @@ public sealed partial class MainViewModel
 
         var brb = Webcam.Layouts.FirstOrDefault(l => l.Kind == SceneKind.BeRightBack && l.Orientation == active.Orientation)
             ?? Webcam.Layouts.FirstOrDefault(l => l.Kind == SceneKind.BeRightBack);
-        if (brb is null)
+        var breakScene = brb?.Id;
+        if (breakScene is null)
         {
-            AppendLog("There is no Be right back scene. Add one with + in the scene strip.");
-            return;
+            // A break can't wait for setting up a scene: a ready-made one, which can be edited later.
+            breakScene = Webcam.AddScene(SceneKind.BeRightBack, active.Orientation, switchTo: false);
+            if (breakScene is null)
+            {
+                WarningText = "There is no Be right back scene, and no room for another scene. Delete one and try again.";
+                return;
+            }
+
+            AppendLog("Added a Be right back scene. Change its background or text on the Scene tab.");
         }
 
         _sceneBeforeBreak = active.Id;
-        Webcam.SwitchTo(brb.Id);
+        Webcam.SwitchTo(breakScene.Value);
     }
 
     /// <summary>True while the end scene is on and the stream is about to end by itself.</summary>
@@ -242,7 +249,7 @@ public sealed partial class MainViewModel
         if (IsEnding || !IsBroadcasting || EndSceneChoice?.Id is not { } endId || Webcam.FindScene(endId) is not { } end || State != StreamState.Live)
         {
             StopEnding();
-            await StopAsync();
+            await EndBroadcastAsync();
             return;
         }
 
@@ -265,7 +272,7 @@ public sealed partial class MainViewModel
         if (EndingSecondsLeft <= 0)
         {
             StopEnding();
-            await StopAsync();
+            await EndBroadcastAsync();
         }
     }
 
@@ -316,7 +323,7 @@ public sealed partial class MainViewModel
             return;
         }
 
-        // A scene whose sources the running stack draws in another order needs a restack (a short pause).
+        // A scene whose sources the running stack draws in another order needs a restack.
         if (!LiveStackFits(scene))
         {
             ScheduleLiveSourceSwitch();
@@ -326,7 +333,7 @@ public sealed partial class MainViewModel
         _ = SendBaseAsync();
         foreach (var id in _liveLayerIds.Where(id => id.StartsWith(SceneMediaPrefix, StringComparison.Ordinal)))
         {
-            _pendingMoves[id] = id == SceneMediaLayerId(scene.Id) ? new NormalizedRect(0, 0, 1, 1) : null;
+            _pendingMoves[id] = scene.Media is not null && id == SceneMediaLayerId(scene.Id) ? new NormalizedRect(0, 0, 1, 1) : null;
         }
 
         // Overlays are placed on the scene's own canvas, which changes shape with a boxed scene.
@@ -337,9 +344,18 @@ public sealed partial class MainViewModel
 
         ApplyLiveContentBox(scene);
         _ = SendPendingMovesAsync();
-        if (scene.Media is not null && _liveHasScenesMedia && !_liveLayerIds.Contains(SceneMediaLayerId(scene.Id)))
+        SendDesktopWithout();
+
+        // What this scene has that the stream doesn't: at once. A background being edited: when it settles.
+        if ((scene.Media is not null && !_liveLayerIds.Contains(SceneMediaLayerId(scene.Id)))
+            || Webcam.Layers.Any(l => l.HasCamera && scene.CameraPlacements.ContainsKey(l.LayerId) && !_liveCameraIds.Contains(l.LayerId))
+            || Overlays.Items.Any(o => o.Visible && BuildOverlaySource(o) is not null && !_liveLayerIds.Contains(o.LayerId)))
         {
-            Webcam.Notice = "This scene's new background shows the next time you go live.";
+            _ = AddMissingLayersLiveAsync();
+        }
+        else if (scene.Media is { } media && _liveMedia.TryGetValue(scene.Id, out var shown) && shown != media)
+        {
+            QueueLiveMediaUpdate();
         }
     }
 
@@ -381,9 +397,6 @@ public sealed partial class MainViewModel
 
     // ---- Boxed scenes ---------------------------------------------------------------------------
 
-    /// <summary>A restart while live keeps the stream's shape (set just before it), instead of the active scene's.</summary>
-    private OutputOrientation? _keepStreamOrientation;
-
     /// <summary>The running stream's size, which a boxed scene is fitted into.</summary>
     private (int Width, int Height) _liveStreamSize;
 
@@ -422,15 +435,17 @@ public sealed partial class MainViewModel
     private void RefreshScenePreview()
     {
         var media = Webcam.ActiveLayout.Media;
-        ScenePreviewImage = SceneMediaRenderer.Preview(media, Webcam.CanvasWidth, Webcam.CanvasHeight);
         ScenePreviewVideo = SceneMediaRenderer.PreviewVideo(media);
+        ScenePreviewImage = ScenePreviewVideo is { } video
+            ? SceneMediaRenderer.VideoStill(_engine?.Installation.Path, video, RefreshScenePreview)
+            : SceneMediaRenderer.Preview(media, Webcam.CanvasWidth, Webcam.CanvasHeight);
     }
 
     private static string SceneMediaLayerId(Guid sceneId) => SceneMediaPrefix + sceneId.ToString("N");
 
     // ---- Mixer ----------------------------------------------------------------------------------
 
-    /// <summary>The captured game's own sound has its own fader (it is also part of desktop audio).</summary>
+    /// <summary>The captured game's own sound has its own fader (and desktop audio leaves it out).</summary>
     [ObservableProperty]
     public partial bool SeparateGameAudio { get; set; }
 
@@ -453,8 +468,6 @@ public sealed partial class MainViewModel
     /// fader, and Desktop audio, which carries every other program (a browser, Discord, notifications),
     /// is muted. Off again, Desktop audio carries everything, the game included. Works instantly while
     /// live: the game's own sound is always in the stream, silent until its fader is up.
-    /// Windows can leave only one program out of Desktop audio, and that is Linkast itself (so alerts are
-    /// not heard twice), which is why the game is taken on its own instead.
     /// </summary>
     public bool GameSoundOnly
     {
@@ -481,7 +494,7 @@ public sealed partial class MainViewModel
     /// Desktop audio leaves out Linkast's own sound (its web overlays have their own faders), so alerts are
     /// not heard twice. That needs Windows 10 2004 or later and the default output device.
     /// </summary>
-    private bool DesktopExcludesLinkast =>
+    internal bool DesktopExcludesLinkast =>
         Environment.OSVersion.Version.Build >= 19041 && (SelectedOutputDevice is null || SelectedOutputDevice.IsDefault);
 
     /// <summary>Makes the mixer's channels match what goes into the stream, in a fixed order.</summary>
@@ -555,6 +568,8 @@ public sealed partial class MainViewModel
 
         ApplySceneMutes(Webcam.ActiveLayout);
         UpdateStreamMeters();
+        SendDesktopWithout();
+        OnPropertyChanged(nameof(AppAudioHeardTwice));
     }
 
     /// <summary>The new game's fader starts where the replaced one was, and is remembered as its own.</summary>
@@ -708,6 +723,9 @@ public sealed partial class MainViewModel
             string? waiting = null;
             switch (channel.Kind)
             {
+                case MixerChannelKind.Desktop when DesktopWithoutPrograms() is { Count: > 0 } without:
+                    meter.Monitor.StartDesktopWithout(without);
+                    break;
                 case MixerChannelKind.Desktop when DesktopExcludesLinkast:
                     meter.Monitor.StartProcess((uint)Environment.ProcessId, include: false);
                     break;

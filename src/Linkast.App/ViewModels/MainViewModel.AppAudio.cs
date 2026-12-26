@@ -20,8 +20,9 @@ public sealed record AppAudioChoice(string Program, string Name, bool PlayingNow
 /// <summary>
 /// Apps with their own fader: music (Spotify), a browser, a voice chat (Discord). Each is captured by
 /// program, with its child processes, through Windows' process loopback, and found again by name when it
-/// restarts. Windows can leave only Linkast itself out of Desktop audio, so an app on its own fader is
-/// also in Desktop audio: the Audio tab says so while both are on.
+/// restarts. Desktop audio leaves these apps out (see <see cref="DesktopWithoutPrograms"/>), so each is heard
+/// once, at its own fader's level. With an output device chosen by hand that isn't possible, and the Audio tab
+/// says that they are heard twice.
 /// </summary>
 public sealed partial class MainViewModel
 {
@@ -40,9 +41,9 @@ public sealed partial class MainViewModel
 
     private static bool AppAudioSupported => Environment.OSVersion.Version.Build >= 19041;
 
-    /// <summary>An app on its own fader is also in Desktop audio while that is on and not muted: heard twice.</summary>
+    /// <summary>Desktop audio can't leave the apps out (an output device other than Windows' default) and is on: heard twice.</summary>
     public bool AppAudioHeardTwice =>
-        AppAudioSources.Count > 0 && SystemAudioEnabled && Mixer.Get(AudioChannels.System) is { Muted: false };
+        AppAudioSources.Count > 0 && SystemAudioEnabled && !DesktopExcludesLinkast && Mixer.Get(AudioChannels.System) is { Muted: false };
 
     public bool HasAppAudio => AppAudioSources.Count > 0;
 
@@ -82,6 +83,13 @@ public sealed partial class MainViewModel
             return;
         }
 
+        AddAppFader(choice);
+        AppAudioChoices.Remove(choice);
+        SelectedAppAudioChoice = AppAudioChoices.FirstOrDefault();
+    }
+
+    private void AddAppFader(AppAudioChoice choice)
+    {
         AppAudioSources.Add(new AppAudioSetting(choice.Program, choice.Name));
         AppendLog($"{choice.Name} has its own fader in the mixer{(IsActive ? " and is in the stream now" : string.Empty)}.");
         OnAppAudioChanged();
@@ -89,8 +97,56 @@ public sealed partial class MainViewModel
         // Taken out and added again while live: its sound is still in the stream, silent; its fader sets it again.
         var channel = AudioChannels.ForApp(choice.Program);
         ApplyLiveGain(channel, GainOf(channel));
-        AppAudioChoices.Remove(choice);
-        SelectedAppAudioChoice = AppAudioChoices.FirstOrDefault();
+    }
+
+    /// <summary>Apps taken off the mixer by hand: they don't come back by themselves until Linkast restarts.</summary>
+    private readonly HashSet<string> _dismissedApps = new(StringComparer.OrdinalIgnoreCase);
+
+    private System.Windows.Threading.DispatcherTimer? _appFaderTimer;
+    private bool _lookingForApps;
+
+    /// <summary>Every app that plays sound gets its own fader by itself, when it starts playing.</summary>
+    [ObservableProperty]
+    public partial bool AddAppFadersAutomatically { get; set; }
+
+    partial void OnAddAppFadersAutomaticallyChanged(bool value)
+    {
+        _appFaderTimer ??= new System.Windows.Threading.DispatcherTimer(
+            TimeSpan.FromSeconds(3), System.Windows.Threading.DispatcherPriority.Background, (_, _) => _ = AddPlayingAppsAsync(), _ui);
+        _appFaderTimer.IsEnabled = value && AppAudioSupported;
+    }
+
+    private async Task AddPlayingAppsAsync()
+    {
+        if (_lookingForApps || _loading || AppAudioSources.Count >= SettingsSerializer.MaxAppAudio || (!IsActive && !IsStreamPageVisible))
+        {
+            return;
+        }
+
+        _lookingForApps = true;
+        try
+        {
+            var playing = await Task.Run(() => AudioDeviceCatalog.ProgramsWithSound()
+                .Where(p => SettingsSerializer.IsProgramFile(p) && !NotAnApp.Contains(p))
+                .Select(p => new AppAudioChoice(p, FriendlyName(p), PlayingNow: true))
+                .ToList());
+
+            // A captured game has the game fader instead.
+            var games = GameWindows().Select(g => g.ProcessName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var app in playing)
+            {
+                if (AddAppFadersAutomatically && AppAudioSources.Count < SettingsSerializer.MaxAppAudio
+                    && !games.Contains(app.Program) && !_dismissedApps.Contains(app.Program)
+                    && AppAudioSources.All(a => AudioChannels.ForApp(a.Program) != AudioChannels.ForApp(app.Program)))
+                {
+                    AddAppFader(app);
+                }
+            }
+        }
+        finally
+        {
+            _lookingForApps = false;
+        }
     }
 
     [RelayCommand]
@@ -100,6 +156,8 @@ public sealed partial class MainViewModel
         {
             return;
         }
+
+        _dismissedApps.Add(app.Program); // not added back by itself while Linkast runs
 
         // A sound stays in a running stream once added: silent from now on.
         ApplyLiveGain(AudioChannels.ForApp(app.Program), 0);

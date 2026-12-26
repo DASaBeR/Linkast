@@ -49,4 +49,17 @@ public class RecordingOptionsTests
             "Record button: 1920×1080 · vertical 1080×1920",
             MainViewModel.FormatRecordButtonSummary(1920, 1080, true, false, true, 1080, 1920));
     }
+
+    [Theory]
+    [InlineData(6000, 2.7)]
+    [InlineData(2500, 1.125)]
+    public void File_size_is_estimated_from_the_bitrate(int kbps, double gigabytes) =>
+        Assert.Equal(gigabytes, MainViewModel.GigabytesPerHour(kbps), 3);
+
+    [Fact]
+    public void Mp4_is_the_first_file_type_offered()
+    {
+        Assert.Equal(RecordingFormat.Mp4, RecordingFormatOption.All[0].Format);
+        Assert.Equal(RecordingFormat.Mkv, RecordingFormatOption.For(RecordingFormat.Mkv).Format);
+    }
 }

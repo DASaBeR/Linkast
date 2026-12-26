@@ -32,6 +32,15 @@ public class RecordingArgumentTests
     }
 
     [Fact]
+    public void Mp4_recordings_survive_a_crash()
+    {
+        var path = Path.ChangeExtension(File, ".mp4");
+        var args = Args(null, null, path);
+        Assert.Equal(["-f", "mp4", "-movflags", "+hybrid_fragmented+delay_moov", path], args[^5..]);
+        Assert.Contains("[f=mp4:movflags=", Args("rtmp://127.0.0.1:50000/live/k", "rtmp://live.example/app", path)[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Streaming_and_recording_encode_once_through_tee()
     {
         var args = Args("rtmp://127.0.0.1:50000/live/k", "rtmp://live.example:1935/app", File);
@@ -57,7 +66,7 @@ public class RecordingArgumentTests
 
     [Theory]
     [InlineData("relative.mkv")]
-    [InlineData("C:/rec/file.mp4")]
+    [InlineData("C:/rec/file.avi")]
     [InlineData("-C:/rec/file.mkv")]
     public void Invalid_recording_paths_are_rejected(string path)
     {

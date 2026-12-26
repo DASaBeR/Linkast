@@ -8,6 +8,7 @@ using Linkast.Platform.Windows.Rendering;
 
 namespace Linkast.App.Tests;
 
+[Collection("Engine")]
 public class D3D11StreamEngineTests
 {
     private sealed class TestOutputTransport : IOutputTransport

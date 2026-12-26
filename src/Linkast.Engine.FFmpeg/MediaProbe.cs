@@ -47,6 +47,54 @@ public static class MediaProbe
         }
     }
 
+    /// <summary>A small PNG of the video's first picture, or null when it can't be read.</summary>
+    public static async Task<byte[]?> FirstPictureAsync(string ffmpegPath, string file, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(ffmpegPath);
+        FfmpegArgumentBuilder.ValidateMediaFilePath(file);
+        var psi = new ProcessStartInfo(ffmpegPath)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var a in new[] { "-hide_banner", "-nostdin", "-loglevel", "error", "-i", file, "-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(960,iw)':-2", "-c:v", "png", "-f", "image2pipe", "pipe:1" })
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        try
+        {
+            using var process = Process.Start(psi);
+            if (process is null)
+            {
+                return null;
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                _ = process.StandardError.ReadToEndAsync(timeout.Token);
+                using var png = new MemoryStream();
+                await process.StandardOutput.BaseStream.CopyToAsync(png, timeout.Token).ConfigureAwait(false);
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                return process.ExitCode == 0 && png.Length > 0 ? png.ToArray() : null;
+            }
+            catch (OperationCanceledException)
+            {
+                process.Kill();
+                cancellationToken.ThrowIfCancellationRequested();
+                return null;
+            }
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>True when FFmpeg's description of an input lists an audio stream ("Stream #0:1: Audio: aac ...").</summary>
     public static bool HasAudioStream(string ffmpegInfo)
     {

@@ -129,12 +129,10 @@ public sealed partial class MainViewModel
             return;
         }
 
-        var live = IsActive;
         var capture = Views.ConfirmDialog.Ask(
             "Capture this display instead?",
             $"Linkast will capture all of {monitor} instead of only the game window.\n\n"
-            + "Everything on that display may appear on stream, including notifications, chat and other windows. Close or move anything private first."
-            + (live ? "\n\nViewers see a short pause while the stream switches." : string.Empty),
+            + "Everything on that display may appear on stream, including notifications, chat and other windows. Close or move anything private first.",
             "Capture display",
             "Keep the game window",
             Views.ConfirmKind.Warning);

@@ -46,7 +46,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly HashSet<string> _liveLayerIds = [];
 
     // Overlays added while live that were already offered a restart, so a drag does not ask again.
-    private readonly HashSet<string> _restartOffered = [];
     private readonly AudioLevelMonitor _levelMonitor;
     private readonly AudioCaptureHub _audioHub;
     private readonly ICameraService _cameras;
@@ -93,6 +92,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         SelectedSourceKind = SourceKinds[0];
         SelectedResolution = Resolutions[0];
         SelectedRecordingQuality = RecordingQualities[0];
+        SelectedRecordingFormat = RecordingFormats[0];
         SelectedVerticalSize = VerticalSizes[0];
         SelectedDestinationKind = DestinationKinds[0];
 
@@ -249,7 +249,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         if (parts.Contains(ObsImportPart.Recording) && import.RecordingFolder is { } folder)
         {
-            stream = stream with { RecordingFolder = folder, RemuxRecordingsToMp4 = import.RecordAsMp4 ?? stream.RemuxRecordingsToMp4 };
+            stream = stream with { RecordingFolder = folder, RecordingFormat = import.RecordAsMp4 is false ? RecordingFormat.Mkv : RecordingFormat.Mp4 };
         }
 
         if (parts.Contains(ObsImportPart.Network) && import.BindIp is { } bindIp)
@@ -463,10 +463,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 if (ToggleRecordingCommand.CanExecute(null))
                 {
                     _ = ToggleRecordingCommand.ExecuteAsync(null);
-                }
-                else if (IsBroadcasting)
-                {
-                    AppendLog("Recording can't start during a stream. Turn on 'Also record when I go live' in the Recording tab before going live.");
                 }
 
                 break;
@@ -1179,24 +1175,23 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public bool IsBroadcasting => IsActive && !_recordOnly;
 
     /// <summary>The running session writes a file (alone or while streaming).</summary>
-    public bool IsRecording => IsActive && _recording;
+    public bool IsRecording => IsActive && (_mainRecording || _liveVerticalSceneId is not null);
 
     /// <summary>The running session writes a file for the main output.</summary>
     public bool IsMainRecording => IsActive && _mainRecording;
 
     public bool IsRecordingOnly => IsActive && _recordOnly;
 
-    public string RecordButtonText => IsRecordingOnly ? "Stop recording" : "Record";
+    public string RecordButtonText => IsRecordingOnly || IsMainRecording ? "Stop recording" : "Record";
 
     private bool _recordOnly;
-    private bool _recording;
     private bool _mainRecording;
 
     /// <summary>Short, upper-case state pill. Recording without streaming never says LIVE.</summary>
     public string PillText => State switch
     {
         StreamState.Live when _recordOnly => "● REC",
-        StreamState.Live when _recording => "● LIVE · REC",
+        StreamState.Live when IsRecording => "● LIVE · REC",
         StreamState.Live => "● LIVE",
         StreamState.Preparing => "PREPARING",
         StreamState.Connecting when _recordOnly => "STARTING",
@@ -1210,7 +1205,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public string StatusTitleText => State switch
     {
         StreamState.Live when _recordOnly => "Recording (not live)",
-        StreamState.Live when _recording => "Streaming and recording",
+        StreamState.Live when IsRecording => "Streaming and recording",
         StreamState.Live => "Streaming normally",
         StreamState.Preparing => "Getting ready…",
         StreamState.Connecting when _recordOnly => "Starting recording…",
@@ -1403,10 +1398,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
             engine.MediaSourceFactory = (media, width, height) =>
             {
-                if (!string.IsNullOrWhiteSpace(media.FilePath) && File.Exists(media.FilePath))
+                // A video is played by the engine.
+                if (!media.IsVideo && !string.IsNullOrWhiteSpace(media.FilePath) && File.Exists(media.FilePath))
                 {
-                    return new ImageD3D11SceneSource(media.LayerId, engine.DeviceManager, media.FilePath, _backgroundImages);
+                    return new ImageD3D11SceneSource(media.LayerId, engine.DeviceManager, media.FilePath, _backgroundImages) { CoversPlacement = true };
                 }
+
                 return null;
             };
 
@@ -1424,7 +1421,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                     WarningText = msg;
                 }
             });
-            _engine.RecordingSaved += (_, path) => _ui.InvokeAsync(() => OnRecordingSavedAsync(path));
+            _engine.RecordingSaved += (_, path) => _ui.InvokeAsync(() => OnRecordingSaved(path));
             _engine.RecordingFailed += (_, args) => _ui.InvokeAsync(() => OnRecordingFailed(args));
 
             IsReady = SelectedEncoder is not null;
@@ -1479,7 +1476,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         nameof(KeyframeIntervalSeconds), nameof(AudioBitrateKbps), nameof(EncoderPreset),
         nameof(SelectedDestinationKind), nameof(SelectedPlatform), nameof(ServerUrl), nameof(SelectedNetwork), nameof(SelectedTheme),
         nameof(SelectedProxyKind), nameof(ProxyHost), nameof(ProxyPortText), nameof(ProxyUsername),
-        nameof(RecordingFolder), nameof(RecordWhenLive), nameof(SelectedRecordingQuality), nameof(RecordingBitrateKbps), nameof(RemuxRecordingsToMp4),
+        nameof(RecordingFolder), nameof(RecordWhenLive), nameof(SelectedRecordingQuality), nameof(RecordingBitrateKbps), nameof(SelectedRecordingFormat), nameof(AddAppFadersAutomatically),
         nameof(VerticalRecordingEnabled), nameof(SelectedVerticalScene), nameof(SelectedVerticalSize), nameof(VerticalRecordingBitrateKbps),
     ];
 
@@ -1552,8 +1549,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         if (e.PropertyName is nameof(SelectedResolution) or nameof(RecordWhenLive) or nameof(SelectedRecordingQuality)
             or nameof(RecordingBitrateKbps) or nameof(VerticalRecordingEnabled) or nameof(SelectedVerticalScene)
-            or nameof(SelectedVerticalSize) or nameof(VerticalRecordingBitrateKbps))
+            or nameof(SelectedVerticalSize) or nameof(VerticalRecordingBitrateKbps) or nameof(VideoBitrateKbps) or nameof(AudioBitrateKbps))
         {
+            OnPropertyChanged(nameof(RecordingSizeText));
             NotifyRecordingSummaryChanged();
             RefreshVerticalPreviewState();
             if (IsPreviewVisible && e.PropertyName is nameof(VerticalRecordingEnabled) or nameof(SelectedVerticalScene))
@@ -1564,7 +1562,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         if (e.PropertyName is nameof(State))
         {
-            RefreshVerticalPreviewState();
+            NotifyRecordingStateChanged();
         }
 
         if (e.PropertyName is nameof(SelectedInputDevice))
@@ -1603,13 +1601,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    [ObservableProperty]
-    public partial bool RemuxRecordingsToMp4 { get; set; }
-
-    /// <summary>Where the last recording was saved, shown under the Record button.</summary>
-    [ObservableProperty]
-    public partial string? LastRecordingText { get; set; }
-
     [RelayCommand]
     private void ChooseRecordingFolder()
     {
@@ -1634,57 +1625,21 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private readonly List<string> _sessionSavedFiles = [];
-
-    /// <summary>A recording file was closed: report it, and turn it into an MP4 when asked to.</summary>
-    private async Task OnRecordingSavedAsync(string path)
-    {
-        AppendLog("Recording saved: " + path);
-        var name = Path.GetFileName(path);
-        var index = _sessionSavedFiles.Count;
-        _sessionSavedFiles.Add(name);
-        LastRecordingText = FormatSavedFiles(_sessionSavedFiles);
-        if (!RemuxRecordingsToMp4 || _engine is null)
-        {
-            return;
-        }
-
-        LastRecordingText = "Making an MP4 of " + name + "…";
-        var ffmpeg = _engine.Installation.Path;
-        var mp4 = await Task.Run(() => FfmpegRemuxer.RemuxToMp4Async(ffmpeg, path));
-        if (mp4 is not null)
-        {
-            _sessionSavedFiles[index] = Path.GetFileName(mp4);
-        }
-
-        LastRecordingText = mp4 is null
-            ? FormatSavedFiles(_sessionSavedFiles) + " (the MP4 copy failed; the MKV was kept)"
-            : FormatSavedFiles(_sessionSavedFiles);
-        AppendLog(mp4 is null ? "MP4 copy failed; kept " + path : "Recording saved as MP4: " + mp4);
-    }
-
-    private static string FormatSavedFiles(List<string> files) => files.Count switch
-    {
-        0 => string.Empty,
-        1 => "Saved " + files[0],
-        _ => "Saved " + string.Join(" and ", files),
-    };
-
     private void OnRecordingFailed(RecordingFailedEventArgs e)
     {
         var label = string.Equals(e.OutputName, "vertical", StringComparison.Ordinal) ? "Vertical recording" : "Recording";
-        var msg = $"{label} stopped: {e.Error.UserMessage} The stream continues.";
+        var again = string.Equals(e.OutputName, "vertical", StringComparison.Ordinal) ? "Turn vertical recording off and on to try again." : "Press Record to try again.";
+        var msg = $"{label} stopped: {e.Error.UserMessage} The stream continues. {again}";
         AppendLog(msg);
         WarningText = msg;
         if (string.Equals(e.OutputName, "vertical", StringComparison.Ordinal))
         {
             _liveVerticalSceneId = null;
-            RefreshVerticalPreviewState();
+            NotifyRecordingStateChanged();
         }
         else if (string.Equals(e.OutputName, "recording", StringComparison.Ordinal))
         {
-            _mainRecording = false;
-            OnPropertyChanged(nameof(IsMainRecording));
+            SetMainRecording(false);
         }
     }
 
@@ -1755,7 +1710,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 ProxyUsername = string.IsNullOrWhiteSpace(ProxyUsername) ? null : ProxyUsername.Trim(),
                 RecordingFolder = RecordingFolder == RecordingFiles.DefaultFolder ? null : RecordingFolder,
                 RecordWhenLive = RecordWhenLive,
-                RemuxRecordingsToMp4 = RemuxRecordingsToMp4,
+                RecordingFormat = SelectedRecordingFormat.Format,
+                AddAppFadersAutomatically = AddAppFadersAutomatically,
                 RecordingQuality = SelectedRecordingQuality.Quality,
                 RecordingWidth = SelectedRecordingQuality.IsCustom ? SelectedRecordingQuality.Width : _loaded.Stream.RecordingWidth,
                 RecordingHeight = SelectedRecordingQuality.IsCustom ? SelectedRecordingQuality.Height : _loaded.Stream.RecordingHeight,
@@ -1837,7 +1793,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         SelectedPlatform = StreamPlatforms.Get(resolvedPlatform);
         RecordingFolder = string.IsNullOrWhiteSpace(s.RecordingFolder) ? RecordingFiles.DefaultFolder : s.RecordingFolder;
         RecordWhenLive = s.RecordWhenLive;
-        RemuxRecordingsToMp4 = s.RemuxRecordingsToMp4;
+        SelectedRecordingFormat = RecordingFormatOption.For(s.RecordingFormat);
+        AddAppFadersAutomatically = s.AddAppFadersAutomatically;
         SelectedRecordingQuality = RecordingQualityOption.For(s.RecordingQuality, s.RecordingWidth, s.RecordingHeight);
         RecordingBitrateKbps = s.RecordingBitrateKbps;
         VerticalRecordingEnabled = s.VerticalRecordingEnabled;
@@ -1895,7 +1852,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             if (layer.IsShown && layer.HasCamera)
             {
-                Webcam.Notice = $"{layer.Name} will appear the next time you go live.";
+                _ = AddMissingLayersLiveAsync(); // in the stream from now on, shown where it is
             }
 
             return;
@@ -1945,7 +1902,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>
     /// An overlay moved, appeared or disappeared, or the away screen was switched. While live this uses
-    /// the same instant path as camera moves; an overlay added after going live needs a restart, offered once.
+    /// the same instant path as camera moves; an overlay added after going live joins the stream first.
     /// </summary>
     private void OnOverlayLiveChanged(OverlayLiveChange change)
     {
@@ -1958,7 +1915,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             if (change.Placement is not null)
             {
-                OfferRestartForNewOverlay(change.LayerId);
+                _ = AddMissingLayersLiveAsync();
             }
 
             return;
@@ -1967,39 +1924,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _pendingMoves[change.LayerId] = change.Placement;
         _ = SendPendingMovesAsync();
     }
-
-    /// <summary>
-    /// FFmpeg's inputs are fixed when it starts, so an overlay added while live can only show after a
-    /// restart. Asked once per overlay; a web overlay waits until it has a link.
-    /// </summary>
-    private void OfferRestartForNewOverlay(string layerId)
-    {
-        var item = Overlays.Items.FirstOrDefault(o => o.LayerId == layerId);
-        if (item is null || (item.IsWeb && !item.HasUrl) || !_restartOffered.Add(layerId))
-        {
-            return;
-        }
-
-        var restart = Views.ConfirmDialog.Ask(
-            "Show the new overlay",
-            $"\"{item.Name}\" isn't part of the running stream yet. The stream has to restart to show it, which takes a few seconds; viewers see a short break.",
-            "Restart stream",
-            "Later");
-        if (!restart)
-        {
-            AppendLog($"\"{item.Name}\" will appear the next time you go live.");
-            return;
-        }
-
-        _ = _ui.BeginInvoke(async () =>
-        {
-            AppendLog($"Restarting the stream to show \"{item.Name}\".");
-            _keepStreamOrientation = _liveStreamSize.Width >= _liveStreamSize.Height ? OutputOrientation.Landscape : OutputOrientation.Vertical;
-            await StopAsync();
-            await StartAsync();
-        }, DispatcherPriority.Background);
-    }
-
 
     /// <summary>The last trim sent to the running stream for each layer.</summary>
     private readonly Dictionary<string, NormalizedRect> _sentCrops = new(StringComparer.Ordinal);
@@ -2048,11 +1972,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     /// <summary>
-    /// Decides whether a scene switch can happen. Offline it always can. Live, every scene is already in the
-    /// stream, so the switch is instant: the cameras move here, and the game, overlays, scene pictures and
-    /// sounds follow in <see cref="OnActiveSceneChanged"/>; a scene of the other orientation is boxed in the
-    /// stream's shape. Only a camera that was switched on after going live needs a short restart, which the
-    /// user confirms first.
+    /// Before a scene switch. Offline there is nothing to do. Live, every scene is in the stream, so the
+    /// switch is instant: the cameras move here, and the game, overlays, scene pictures and sounds follow in
+    /// <see cref="OnActiveSceneChanged"/>; a scene of the other orientation is boxed in the stream's shape, and
+    /// one with something new (a camera switched on, a background) gets it added without a restart.
     /// </summary>
     private Task<bool> OnLayoutSwitchingAsync(SceneLayout from, SceneLayout to)
     {
@@ -2061,40 +1984,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return Task.FromResult(true);
         }
 
-        var shown = Webcam.Layers.Where(l => l.HasCamera && to.CameraPlacements.ContainsKey(l.LayerId));
-        if (State == StreamState.Live && shown.All(l => _liveCameraIds.Contains(l.LayerId)))
+        // Everything the stream has moves here; what it doesn't have yet joins right after the switch.
+        foreach (var id in _liveCameraIds)
         {
-            foreach (var id in _liveCameraIds)
-            {
-                _pendingMoves[id] = to.CameraPlacements.TryGetValue(id, out var p) ? p : null;
-            }
-
-            _ = SendPendingMovesAsync();
-            AppendLog($"Scene: {to.Name}");
-            return Task.FromResult(true);
+            _pendingMoves[id] = to.CameraPlacements.TryGetValue(id, out var p) ? p : null;
         }
 
-        var reason = State == StreamState.Live
-            ? $"'{to.Name}' shows a camera that isn't in the current stream."
-            : "The stream isn't fully live yet.";
-        var restart = Views.ConfirmDialog.Ask(
-            "Switch scene",
-            reason + " The stream has to restart to apply it, which takes a few seconds; viewers see a short break.",
-            "Restart and switch",
-            "Stay on this scene");
-        if (!restart)
-        {
-            return Task.FromResult(false);
-        }
-
-        // The studio applies the scene as soon as this returns; the restart then picks it up.
-        _ = _ui.BeginInvoke(async () =>
-        {
-            AppendLog($"Restarting the stream for scene '{to.Name}'.");
-            _keepStreamOrientation = _liveStreamSize.Width >= _liveStreamSize.Height ? OutputOrientation.Landscape : OutputOrientation.Vertical;
-            await StopAsync();
-            await StartAsync();
-        }, DispatcherPriority.Background);
+        _ = SendPendingMovesAsync();
+        AppendLog($"Scene: {to.Name}");
         return Task.FromResult(true);
     }
 
@@ -2310,24 +2207,27 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         UpdateStreamMeters();
     }
 
-    private bool CanStart() => IsReady && !IsActive;
+    private bool CanStart() => IsReady && (!IsActive || (IsRecordingOnly && State == StreamState.Live && !IsRecordingBusy));
 
     [RelayCommand(CanExecute = nameof(CanStart))]
-    private Task StartAsync() => StartSessionAsync(recordOnly: false);
-
-    private bool CanToggleRecording() => IsRecordingOnly ? State != StreamState.Stopping : IsReady && !IsActive;
-
-    /// <summary>Records without going live, or stops that recording. A stream records when "Also record" is on.</summary>
-    [RelayCommand(CanExecute = nameof(CanToggleRecording))]
-    private async Task ToggleRecordingAsync()
+    private async Task StartAsync()
     {
         if (IsRecordingOnly)
         {
+            // The recording goes on with the stream, in a new file: the stream needs another encoder. Not
+            // when there is nowhere to stream to, or the recording would end for nothing.
+            if (!IsDestinationReady)
+            {
+                WarningText = "Add your server and stream key first (Destination tab). The recording goes on.";
+                return;
+            }
+
+            _carryRecording = true;
+            AppendLog("Going live; the recording goes on in a new file.");
             await StopAsync();
-            return;
         }
 
-        await StartSessionAsync(recordOnly: true);
+        await StartSessionAsync(recordOnly: false);
     }
 
     private async Task StartSessionAsync(bool recordOnly)
@@ -2340,6 +2240,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         LastError = null;
         WarningText = null;
         StopEnding();
+        var carried = _carryRecording;
+        _carryRecording = false;
         if (!recordOnly)
         {
             SwitchToStartScene();
@@ -2347,7 +2249,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         // The web overlays' pages run before the stream, so their sound can be captured from their browsers.
         await EnsureWebOverlaysAsync();
-        var session = BuildSession(recordOnly, out var error);
+        var session = BuildSession(recordOnly, carried, out var error);
         if (session is null)
         {
             LastError = error;
@@ -2361,12 +2263,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         LogStreamContext(session);
-        _sessionSavedFiles.Clear();
         _recordOnly = recordOnly;
-        _mainRecording = session.Recording is not null;
-        _recording = session.Recording is not null || session.VerticalRecording is not null;
         RememberLiveSources(session, _builtVerticalSceneId);
-        RefreshVerticalPreviewState();
+        RememberLiveMedia();
+        _sentDesktopWithout = session.DesktopWithout;
+        _liveVerticalSize = session.VerticalRecording is { } v ? (v.Encoder.Width, v.Encoder.Height) : default;
+        _mainRecording = false;
+        var byHand = recordOnly || carried;
+        SetMainRecording(session.Recording is not null);
+        _recordingByHand = byHand;
         try
         {
             await _engine.StartAsync(session);
@@ -2397,6 +2302,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (_engine is not null)
         {
             await _engine.StopAsync();
+
+            // The engine's last events ("stopped", the saved file) wait in the queue, and after a click this
+            // code runs before them. A session started right after this one would be taken for the stopped one.
+            if (IsActive)
+            {
+                await _ui.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.Background);
+            }
         }
     }
 
@@ -2440,7 +2352,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private Guid? _builtVerticalSceneId;
 
-    private StreamSession? BuildSession(bool recordOnly, out StreamError? error)
+    private StreamSession? BuildSession(bool recordOnly, bool carryRecording, out StreamError? error)
     {
         error = null;
         _builtVerticalSceneId = null;
@@ -2454,10 +2366,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return null;
         }
 
-        // The stream takes the starting scene's shape, except on a restart while live, which keeps the shape
-        // viewers have (a vertical scene on a landscape stream stays boxed).
-        var streamOrientation = _keepStreamOrientation ?? starting.Orientation;
-        _keepStreamOrientation = null;
+        // The stream takes the starting scene's shape.
+        var streamOrientation = starting.Orientation;
         var preset = string.IsNullOrWhiteSpace(EncoderPreset) ? null : EncoderPreset.Trim();
         var verticalSpec = BuildVerticalRecording(streamOrientation, preset, out var verticalScene);
         _builtVerticalSceneId = verticalScene?.Id;
@@ -2487,23 +2397,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             preset,
             AudioBitrateKbps);
 
-        EncoderSettings? recordingEncoder = null;
-        if (SelectedRecordingQuality.IsCustom)
-        {
-            var (recWidth, recHeight) = layout.CanvasSize(SelectedRecordingQuality.Width, SelectedRecordingQuality.Height);
-            recordingEncoder = new EncoderSettings(
-                SelectedEncoder.Id,
-                recWidth,
-                recHeight,
-                SelectedFrameRate,
-                RecordingBitrateKbps,
-                KeyframeIntervalSeconds,
-                RateControl.VariableBitrate,
-                preset,
-                AudioBitrateKbps);
-        }
-
-        var (canvasWidth, canvasHeight) = recordingEncoder is { } recEnc && (long)recEnc.Width * recEnc.Height > (long)streamWidth * streamHeight
+        var recordingSpec = BuildRecordingSpec(layout, preset);
+        var (canvasWidth, canvasHeight) = recordingSpec.Encoder is { } recEnc && (long)recEnc.Width * recEnc.Height > (long)streamWidth * streamHeight
             ? (recEnc.Width, recEnc.Height)
             : (streamWidth, streamHeight);
 
@@ -2525,21 +2420,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _sentCrops[o.LayerId] = o.Crop;
         }
 
-        _restartOffered.Clear();
         var (sceneWidth, sceneHeight) = ShapedFor(starting, canvasWidth, canvasHeight);
         var overlays = Overlays.Bindings(sceneWidth, sceneHeight).ToList();
         _liveStreamSize = (streamWidth, streamHeight);
         _sentContentBox = LayerGeometry.ContentBox(streamWidth, streamHeight, sceneWidth, sceneHeight);
         if (verticalSpec is not null && verticalScene is not null)
         {
-            AppendVerticalSources(verticalScene, verticalSpec, cameras, overlays, media);
+            AppendVerticalSources(verticalScene, verticalSpec.Encoder.Width, verticalSpec.Encoder.Height, cameras, overlays, media);
         }
 
         _liveCameraIds.UnionWith(cameras.Select(c => c.Layer.LayerId));
         _liveLayerIds.UnionWith(_liveCameraIds);
         _liveLayerIds.UnionWith(overlays.Select(o => o.LayerId));
         _liveLayerIds.UnionWith(media.Select(m => m.LayerId));
-        _liveHasScenesMedia = true;
         Webcam.Notice = null;
 
         var session = new StreamSession(
@@ -2561,9 +2454,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             CanvasWidth = canvasWidth,
             CanvasHeight = canvasHeight,
             ContentBox = _sentContentBox,
-            Recording = recordOnly || RecordWhenLive
-                ? new RecordingSpec(RecordingFolder) { RemuxToMp4 = RemuxRecordingsToMp4, Encoder = recordingEncoder }
-                : null,
+            Recording = recordOnly || carryRecording || RecordWhenLive ? recordingSpec : null,
+            DesktopWithout = DesktopWithoutPrograms(),
             VerticalRecording = verticalSpec,
         };
 
@@ -2596,6 +2488,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (e.Current == StreamState.Live)
         {
             LastError = null;
+            _ = AddMissingLayersLiveAsync(); // what was set up while it connected
         }
 
         if (e.Current is StreamState.Stopped or StreamState.Failed)
@@ -2603,7 +2496,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             FpsText = UploadText = EncoderText = "–";
             WarningText = null;
             _liveVerticalSceneId = null;
-            _mainRecording = false;
+            SetMainRecording(false);
             UpdateCaptureBlack(false);
             StopEnding();
         }
@@ -2614,6 +2507,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Stats.Observe(t);
         ElapsedText = t.Uptime.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
         ReconnectsText = t.ReconnectCount.ToString(CultureInfo.InvariantCulture);
+        UpdateRecordingStatus();
 
         if (t.Encoder is { } e)
         {

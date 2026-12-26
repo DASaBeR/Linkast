@@ -113,8 +113,11 @@ public sealed record StreamSettings
     /// <summary>Every stream is also saved to a file.</summary>
     public bool RecordWhenLive { get; init; }
 
-    /// <summary>Recordings are turned into MP4 files when they finish.</summary>
-    public bool RemuxRecordingsToMp4 { get; init; }
+    /// <summary>The file type of recordings. MP4 by default: every video editor opens it.</summary>
+    public RecordingFormat RecordingFormat { get; init; } = RecordingFormat.Mp4;
+
+    /// <summary>An app that starts playing sound gets its own fader by itself.</summary>
+    public bool AddAppFadersAutomatically { get; init; }
 
     /// <summary>Same as the stream (written by the stream's own encoder), or its own resolution and bitrate.</summary>
     public RecordingQuality RecordingQuality { get; init; } = RecordingQuality.SameAsStream;

@@ -52,6 +52,9 @@ public sealed record StreamSession(
     /// <summary>Also records a separate vertical canvas to a local file, or null.</summary>
     public VerticalRecordingSpec? VerticalRecording { get; init; }
 
+    /// <summary>Programs ("Spotify.exe") left out of desktop audio because they have channels of their own.</summary>
+    public IReadOnlyList<string> DesktopWithout { get; init; } = [];
+
     /// <summary>Main compositor canvas size (largest output that uses it), or 0 to derive from the encoder.</summary>
     public int CanvasWidth { get; init; }
 
@@ -70,6 +73,24 @@ public sealed class RecordingFailedEventArgs(string outputName, StreamError erro
     public string OutputName { get; } = outputName;
 
     public StreamError Error { get; } = error;
+}
+
+/// <summary>
+/// Starts and stops the recordings of a running stream without touching the stream. Each start makes a new
+/// file. They return false when nothing was started; why is told by the engine's recording-failed event.
+/// </summary>
+public interface ILiveRecordingControl
+{
+    /// <summary>Records the stream's picture. While the stream is reconnecting, the file starts with the next connection.</summary>
+    Task<bool> StartRecordingAsync(RecordingSpec recording, CancellationToken cancellationToken = default);
+
+    /// <summary>Ends the file; completes when it is ready to open.</summary>
+    Task StopRecordingAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Records the separate vertical canvas.</summary>
+    Task<bool> StartVerticalRecordingAsync(VerticalRecordingSpec recording, CancellationToken cancellationToken = default);
+
+    Task StopVerticalRecordingAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>One captured game, window or display in a stream, and where it starts on the canvas.</summary>

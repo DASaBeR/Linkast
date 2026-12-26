@@ -46,7 +46,9 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
     private SourceFrameCache? _frameCache;
     private MediaOutputScheduler? _scheduler;
     private UnifiedAudioMixer? _audioMixer;
-    private volatile IReadOnlyList<RecordingOutput> _secondaryOutputs = [];
+    private bool _broadcasting;
+    private int _canvasWidth;
+    private int _canvasHeight;
 
     private readonly ConcurrentDictionary<string, ID3D11SceneSource> _sources = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, NormalizedRect> _layerCrops = new(StringComparer.Ordinal);
@@ -177,6 +179,11 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
             _layoutApplied = false;
             _contentBox = session.ContentBox is { } box ? new StrongBox<NormalizedRect>(box) : null;
             _verticalLayout = session.VerticalRecording?.Layout;
+            _broadcasting = session.Broadcast;
+            _recordingSpec = session.Broadcast ? session.Recording : null; // recording only: it is the main output
+            _verticalSpec = session.VerticalRecording;
+            _desktopWithout = session.DesktopWithout;
+            _mediaAudio.Clear();
             _liveAudio.Clear();
             _liveGains.Clear();
             foreach (var a in session.Audio)
@@ -324,6 +331,8 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
         }
         finally
         {
+            _recordingSpec = null;
+            _verticalSpec = null;
             _verticalLayout = null;
         }
     }
@@ -331,10 +340,11 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
     private async Task<StreamError?> RunAttemptAsync(StreamSession session, ReconnectBackoff[] backoffs, CancellationToken ct)
     {
         IOutputLease? lease = null;
+        BufferedOutputLease? buffered = null;
         FfmpegProcess? process = null;
         D3D11OutputTarget? primaryTarget = null;
-        var secondaryOutputs = new List<RecordingOutput>();
-        var savedRecordingPaths = new List<string>();
+        LiveOutputs? outputs = null;
+        string? recordOnlyPath = null;
 
         // Each attempt starts a new FFmpeg whose frame count starts at 0. The last attempt's progress (frame
         // 1800, say) left here made every new attempt look stalled: its frames never passed the old count,
@@ -343,83 +353,44 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
 
         try
         {
-            lease = session.Broadcast
-                ? BufferedOutputLease.Start(_ffmpeg, await _transport.OpenAsync(session.Destination, session.Network, ct).ConfigureAwait(false), _logger ?? NullLogger.Instance, line =>
+            if (session.Broadcast)
+            {
+                buffered = BufferedOutputLease.Start(_ffmpeg, await _transport.OpenAsync(session.Destination, session.Network, ct).ConfigureAwait(false), _logger ?? NullLogger.Instance, line =>
                 {
                     var redacted = _redactor.Redact("sender: " + line);
                     DiagnosticLine?.Invoke(this, redacted);
-                })
-                : new RecordOnlyLease();
+                });
+                lease = buffered;
+            }
+            else
+            {
+                lease = new RecordOnlyLease();
+            }
 
             var attemptNow = _time.GetLocalNow().DateTime;
-            string? primaryRecordingPath = null;
-            if (session.Recording is { } recording)
+            if (!session.Broadcast && session.Recording is { } recording)
             {
                 try
                 {
                     Directory.CreateDirectory(recording.Folder);
-                    primaryRecordingPath = RecordingFiles.NewPath(recording.Folder, attemptNow);
-                    if (!session.Broadcast || recording.Encoder is null)
-                    {
-                        savedRecordingPaths.Add(primaryRecordingPath);
-                    }
+                    recordOnlyPath = RecordingFiles.NewPath(recording.Folder, attemptNow, format: recording.Format);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
                 {
-                    if (!session.Broadcast)
-                    {
-                        return new StreamError(ErrorCategory.Configuration, "recording.folder", "The recordings folder can't be created. Choose another folder.", _redactor.Redact(ex.Message));
-                    }
-
-                    // A recording folder failure while broadcasting must not prevent going live.
-                    var folderError = new StreamError(ErrorCategory.Configuration, "recording.folder", "The recordings folder can't be created. Choose another folder.", _redactor.Redact(ex.Message));
-                    RecordingFailed?.Invoke(this, new RecordingFailedEventArgs("recording", folderError));
-                    primaryRecordingPath = null;
+                    return new StreamError(ErrorCategory.Configuration, "recording.folder", "The recordings folder can't be created. Choose another folder.", _redactor.Redact(ex.Message));
                 }
             }
 
             var primaryEncoder = session.Broadcast ? session.Encoder : (session.Recording?.Encoder ?? session.Encoder);
             var (canvasWidth, canvasHeight) = ResolveMainCanvasSize(session, primaryEncoder);
 
-            string? verticalPath = null;
-            VerticalRecordingSpec? verticalSpec = null;
-            if (session.VerticalRecording is { } vertical)
-            {
-                if (canvasWidth <= canvasHeight)
-                {
-                    if (_logger is not null)
-                    {
-                        LogVerticalSkipped(_logger);
-                    }
-                    DiagnosticLine?.Invoke(this, "Vertical recording skipped: the stream is already vertical.");
-                }
-                else
-                {
-                    try
-                    {
-                        Directory.CreateDirectory(vertical.Folder);
-                        verticalPath = RecordingFiles.NewPath(vertical.Folder, attemptNow, "vertical");
-                        verticalSpec = vertical;
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-                    {
-                        var folderError = new StreamError(ErrorCategory.Configuration, "recording.folder", "The recordings folder can't be created. Choose another folder.", _redactor.Redact(ex.Message));
-                        RecordingFailed?.Invoke(this, new RecordingFailedEventArgs("vertical", folderError));
-                    }
-                }
-            }
-
             // The compositor outlives a stream; a new stream may have another size (a vertical scene, a new
             // resolution), and FFmpeg must get frames of the size it was told.
             _compositor ??= new D3D11SceneCompositor(_deviceManager, canvasWidth, canvasHeight);
             _compositor.ResizeCanvas(canvasWidth, canvasHeight);
-            if (verticalSpec is not null)
-            {
-                _verticalCompositor ??= new D3D11SceneCompositor(_deviceManager, verticalSpec.Encoder.Width, verticalSpec.Encoder.Height);
-                _verticalCompositor.ResizeCanvas(verticalSpec.Encoder.Width, verticalSpec.Encoder.Height);
-            }
             _frameCache ??= new SourceFrameCache(_deviceManager);
 
+            (_canvasWidth, _canvasHeight) = (canvasWidth, canvasHeight);
             SetupSources(session, canvasWidth, canvasHeight);
 
             if (_layoutApplied)
@@ -521,10 +492,6 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
             var primaryName = session.Broadcast ? "stream" : "recording";
             primaryTarget = new D3D11OutputTarget(_deviceManager, primaryName, primaryEncoder.Width, primaryEncoder.Height, videoPipe, isPrimary: true, _logger);
 
-            var primaryRecordingArg = session.Broadcast
-                ? (session.Recording is { Encoder: null } ? primaryRecordingPath : null)
-                : primaryRecordingPath;
-
             var job = new SinglePipeFfmpegJob(
                 VideoPipePath: videoPipePath,
                 Width: primaryEncoder.Width,
@@ -534,7 +501,7 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 Encoder: primaryEncoder,
                 PublishUrl: session.Broadcast ? lease.PublishUrl : null,
                 TcUrl: session.Broadcast && lease.TcUrl.Length > 0 ? lease.TcUrl : null,
-                RecordingPath: primaryRecordingArg);
+                RecordingPath: recordOnlyPath);
 
             var args = FfmpegArgumentBuilder.BuildSinglePipe(job);
             DiagnosticLine?.Invoke(this, _redactor.Redact("ffmpeg: " + string.Join(' ', args)));
@@ -651,6 +618,12 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 _logger,
                 () => scheduler.LostTime);
 
+            await mixer.SetDesktopWithoutAsync(_desktopWithout, ct).ConfigureAwait(false);
+            foreach (var (channel, gain) in _mediaAudio)
+            {
+                mixer.AddPushedSource(channel, _liveGains.TryGetValue(channel, out var live) ? live : gain);
+            }
+
             _audioMixer = mixer;
 
             foreach (var a in _liveAudio.Values)
@@ -674,56 +647,20 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                     string.Create(CultureInfo.InvariantCulture, $"{k} {(_liveGains.TryGetValue(k, out var g) ? g : _liveAudio[k].Gain) * 100:0}%"))), _noiseRemoval.ToString());
             }
 
-            // Secondary main recording (separate quality while broadcasting). Started after the stream's handshake
-            // and before the scheduler/mixer loops tick so every output begins on the exact same frame and slice.
-            if (session.Broadcast && session.Recording is { Encoder: { } recEncoder } && primaryRecordingPath is not null)
-            {
-                await TryStartSecondaryRecordingAsync(
-                    "recording", "main", primaryRecordingPath, recEncoder, scheduler, mixer, secondaryOutputs, savedRecordingPaths, ct).ConfigureAwait(false);
-            }
-
-            // Secondary vertical recording (portrait canvas alongside a landscape stream or recording).
-            if (verticalSpec is not null && verticalPath is not null && _verticalCompositor is not null)
-            {
-                _verticalLayout ??= verticalSpec.Layout;
-                scheduler.AddCanvas(new SchedulerCanvas(
-                    "vertical",
-                    _verticalCompositor,
-                    () => _verticalLayout!.Placements,
-                    () => _verticalLayout!.Crops,
-                    () => _verticalLayout!.Stack,
-                    [],
-                    () => _verticalLayout!.Fits));
-                await TryStartSecondaryRecordingAsync(
-                    "vertical", "vertical", verticalPath, verticalSpec.Encoder, scheduler, mixer, secondaryOutputs, savedRecordingPaths, ct).ConfigureAwait(false);
-            }
-
-            if (_logger is not null)
-            {
-                LogOutputsStarted(_logger, FormatOutputsSummary(primaryName, primaryEncoder, secondaryOutputs));
-            }
-
-            using var secondaryWakeup = new SemaphoreSlim(0);
+            outputs = new LiveOutputs(scheduler, mixer, buffered, primaryEncoder, canvasWidth > canvasHeight, ct);
+            var attached = outputs;
             scheduler.OutputDetached += (_, e) =>
             {
-                if (secondaryOutputs.FirstOrDefault(r => string.Equals(r.Name, e.Name, StringComparison.Ordinal)) is { } rec)
-                {
-                    rec.NoteDetachReason(e.Reason);
-                    mixer.RemoveSink(rec.Name);
-                    secondaryWakeup.Release();
-                }
+                mixer.RemoveSink(e.Name);
+                OnOutputDetached(attached, e.Name, e.Reason);
             };
-            mixer.SinkDetached += (_, name) =>
+            mixer.SinkDetached += (_, name) => OnOutputDetached(attached, name, "Its sound could not be delivered.");
+            await StartWantedRecordingsAsync(outputs, attemptNow).ConfigureAwait(false);
+            if (_logger is not null)
             {
-                if (secondaryOutputs.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.Ordinal)) is { } rec)
-                {
-                    rec.NoteDetachReason("Audio pipe closed.");
-                    rec.Target.TryDetach();
-                    secondaryWakeup.Release();
-                }
-            };
+                LogOutputsStarted(_logger, FormatOutputsSummary(primaryName, primaryEncoder, outputs.Recordings));
+            }
 
-            _secondaryOutputs = [.. secondaryOutputs];
             scheduler.Start();
             mixer.Start();
 
@@ -735,8 +672,6 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 process,
                 recentLines,
                 () => Volatile.Read(ref _latestProgress),
-                secondaryOutputs,
-                secondaryWakeup,
                 scheduler,
                 mixer,
                 videoPipe,
@@ -753,23 +688,15 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
         }
         finally
         {
-            _secondaryOutputs = [];
             _scheduler = null;
             _audioMixer = null;
             Volatile.Write(ref _ffmpegProcessId, 0);
 
-            var runningSecondaryStops = secondaryOutputs
-                .Where(r => !r.Exited.IsCompleted)
-                .Select(r => r.StopAsync(_options.GracefulStopTimeout))
-                .ToArray();
-            if (runningSecondaryStops.Length > 0)
+            // After an error the encoder may still run; it has to end before a copy of its output can.
+            if (outputs is not null)
             {
-                await Task.WhenAll(runningSecondaryStops).ConfigureAwait(false);
-            }
-
-            foreach (var r in secondaryOutputs)
-            {
-                await r.DisposeAsync().ConfigureAwait(false);
+                process?.Kill();
+                await EndRecordingsAsync(outputs).ConfigureAwait(false);
             }
 
             primaryTarget?.Dispose();
@@ -784,12 +711,9 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 await lease.DisposeAsync().ConfigureAwait(false);
             }
 
-            foreach (var path in savedRecordingPaths)
+            if (recordOnlyPath is not null)
             {
-                if (File.Exists(path))
-                {
-                    RecordingSaved?.Invoke(this, path);
-                }
+                AnnounceSaved(recordOnlyPath);
             }
         }
     }
@@ -802,8 +726,6 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
         FfmpegProcess process,
         ConcurrentQueue<string> recent,
         Func<EncoderProgress?> latestProgress,
-        List<RecordingOutput> secondaryOutputs,
-        SemaphoreSlim secondaryWakeup,
         MediaOutputScheduler scheduler,
         UnifiedAudioMixer mixer,
         NamedPipeServerStream primaryVideoPipe,
@@ -819,30 +741,7 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
         while (true)
         {
             var tick = Task.Delay(_options.TelemetryInterval, _time, ct);
-            Task done;
-            if (secondaryOutputs.Count == 0)
-            {
-                done = await Task.WhenAny(process.Exited, lease.Completion, tick).ConfigureAwait(false);
-            }
-            else
-            {
-                var waitTasks = new List<Task>(4 + secondaryOutputs.Count)
-                {
-                    process.Exited,
-                    lease.Completion,
-                    tick,
-                    secondaryWakeup.WaitAsync(ct),
-                };
-                foreach (var r in secondaryOutputs)
-                {
-                    if (!r.HasFailed)
-                    {
-                        waitTasks.Add(r.Exited);
-                    }
-                }
-
-                done = await Task.WhenAny(waitTasks).ConfigureAwait(false);
-            }
+            var done = await Task.WhenAny(process.Exited, lease.Completion, tick).ConfigureAwait(false);
 
             if (ct.IsCancellationRequested)
             {
@@ -853,16 +752,7 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 await primaryVideoPipe.DisposeAsync().ConfigureAwait(false);
                 await primaryAudioPipe.DisposeAsync().ConfigureAwait(false);
 
-                var stops = new List<Task>(1 + secondaryOutputs.Count) { process.StopAsync(_options.GracefulStopTimeout) };
-                foreach (var r in secondaryOutputs)
-                {
-                    if (!r.HasFailed && !r.Exited.IsCompleted)
-                    {
-                        stops.Add(r.StopAsync(_options.GracefulStopTimeout));
-                    }
-                }
-
-                await Task.WhenAll(stops).ConfigureAwait(false);
+                await process.StopAsync(broadcast ? _options.GracefulStopTimeout : FinishFileTimeout).ConfigureAwait(false);
                 return null;
             }
 
@@ -886,20 +776,6 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
 
                 process.Kill();
                 return LeaseError(lease) ?? new StreamError(ErrorCategory.Network, "network.closed", "The server closed the connection.");
-            }
-
-            if (secondaryOutputs.Count > 0)
-            {
-                while (secondaryWakeup.CurrentCount > 0)
-                {
-                    secondaryWakeup.Wait(0, CancellationToken.None);
-                }
-
-                await HandleSecondaryOutputsAsync(secondaryOutputs, mixer).ConfigureAwait(false);
-                if (done != tick)
-                {
-                    continue;
-                }
             }
 
             var now = _time.GetTimestamp();
@@ -974,128 +850,6 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
         }
     }
 
-    private async Task TryStartSecondaryRecordingAsync(
-        string name,
-        string canvasName,
-        string path,
-        EncoderSettings encoder,
-        MediaOutputScheduler scheduler,
-        UnifiedAudioMixer mixer,
-        List<RecordingOutput> secondaryOutputs,
-        List<string> savedRecordingPaths,
-        CancellationToken ct)
-    {
-        RecordingOutput? output = null;
-        try
-        {
-            output = RecordingOutput.Start(
-                _deviceManager,
-                _ffmpeg.Path,
-                _redactor,
-                name,
-                path,
-                encoder,
-                line => DiagnosticLine?.Invoke(this, line),
-                _logger);
-
-            scheduler.AddTarget(canvasName, output.Target);
-            var error = await output.HandshakeAsync(scheduler, _options.ConnectTimeout, ct).ConfigureAwait(false);
-            if (error is not null)
-            {
-                if (_logger is not null)
-                {
-                    LogSecondaryRecordingFailed(_logger, name, error.Code, error.UserMessage);
-                }
-
-                output.Target.TryDetach();
-                await output.DisposeAsync().ConfigureAwait(false);
-                RecordingFailed?.Invoke(this, new RecordingFailedEventArgs(name, error));
-                return;
-            }
-
-            mixer.AddSink(output.Name, output.AudioPipe);
-            secondaryOutputs.Add(output);
-            savedRecordingPaths.Add(output.Path);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            if (output is not null)
-            {
-                output.Target.TryDetach();
-                await output.DisposeAsync().ConfigureAwait(false);
-            }
-
-            throw;
-        }
-        catch (StreamFailureException ex)
-        {
-            if (output is not null)
-            {
-                output.Target.TryDetach();
-                await output.DisposeAsync().ConfigureAwait(false);
-            }
-
-            if (_logger is not null)
-            {
-                LogSecondaryRecordingFailed(_logger, name, ex.Error.Code, ex.Error.UserMessage);
-            }
-
-            RecordingFailed?.Invoke(this, new RecordingFailedEventArgs(name, ex.Error));
-        }
-    }
-
-    private async Task HandleSecondaryOutputsAsync(List<RecordingOutput> secondaryOutputs, UnifiedAudioMixer mixer)
-    {
-        foreach (var r in secondaryOutputs)
-        {
-            if (r.HasFailed)
-            {
-                continue;
-            }
-
-            if (!r.Exited.IsCompleted && r.Target.IsAttached && r.DetachReason is null)
-            {
-                continue;
-            }
-
-            r.Target.TryDetach();
-            mixer.RemoveSink(r.Name);
-            if (!r.Exited.IsCompleted)
-            {
-                await r.StopAsync(_options.GracefulStopTimeout).ConfigureAwait(false);
-            }
-
-            if (r.TryMarkFailed())
-            {
-                var error = r.Exited.IsCompleted
-                    ? ClassifySecondaryExit(r)
-                    : new StreamError(ErrorCategory.Process, "recording.pipe", "The recording stopped unexpectedly.", r.DetachReason);
-                if (_logger is not null)
-                {
-                    LogSecondaryRecordingFailed(_logger, r.Name, error.Code, error.UserMessage);
-                }
-
-                RecordingFailed?.Invoke(this, new RecordingFailedEventArgs(r.Name, error));
-            }
-        }
-    }
-
-    private static StreamError ClassifySecondaryExit(RecordingOutput output)
-    {
-        var exitCode = output.Exited.Result;
-        var classified = ErrorClassifier.ClassifyExit(exitCode, output.RecentLines);
-        if (classified.Code != "process.exit")
-        {
-            return classified;
-        }
-
-        return new StreamError(
-            ErrorCategory.Process,
-            "recording.exit",
-            $"The recording encoder exited unexpectedly (exit code {exitCode}).",
-            classified.Detail);
-    }
-
     private static (int Width, int Height) ResolveMainCanvasSize(StreamSession session, EncoderSettings primaryEncoder)
     {
         if (session.CanvasWidth > 0 && session.CanvasHeight > 0)
@@ -1114,17 +868,13 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
         return (w, h);
     }
 
-    private static string FormatOutputsSummary(string primaryName, EncoderSettings primaryEncoder, List<RecordingOutput> secondaryOutputs)
+    private static string FormatOutputsSummary(string primaryName, EncoderSettings primaryEncoder, IReadOnlyList<IExtraRecording> recordings)
     {
-        var parts = new List<string>(1 + secondaryOutputs.Count)
-        {
+        List<string> parts =
+        [
             string.Create(CultureInfo.InvariantCulture, $"{primaryName} {primaryEncoder.Width}x{primaryEncoder.Height} {primaryEncoder.VideoKbps} kbps ({primaryEncoder.EncoderId})"),
-        };
-        foreach (var r in secondaryOutputs)
-        {
-            parts.Add(string.Create(CultureInfo.InvariantCulture, $"{r.Name} {r.Encoder.Width}x{r.Encoder.Height} {r.Encoder.VideoKbps} kbps ({r.Encoder.EncoderId})"));
-        }
-
+            .. recordings.Select(r => r.Summary),
+        ];
         return string.Join("; ", parts);
     }
 
@@ -1151,84 +901,215 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
             }
         }
 
-        if (_cameraService is not null)
+        foreach (var b in session.CameraLayers)
         {
-            foreach (var b in session.CameraLayers)
-            {
-                if (_sources.ContainsKey(b.Layer.LayerId))
-                {
-                    continue;
-                }
-
-                var px = LayerGeometry.ToPixels(b.Placement, canvasWidth, canvasHeight);
-                var camWidth = px.Width;
-                var camHeight = px.Height;
-                if (session.VerticalRecording is { } vert
-                    && vert.Layout.Placements.TryGetValue(b.Layer.LayerId, out var vPlacement))
-                {
-                    var vPx = LayerGeometry.ToPixels(vPlacement, vert.Encoder.Width, vert.Encoder.Height);
-                    camWidth = Math.Max(camWidth, vPx.Width);
-                    camHeight = Math.Max(camHeight, vPx.Height);
-                }
-
-                var camSource = new CameraD3D11SceneSource(
-                    b.Layer.LayerId,
-                    _deviceManager,
-                    b.Layer,
-                    _cameraService,
-                    Math.Max(64, camWidth),
-                    Math.Max(64, camHeight),
-                    _segmentation,
-                    _backgroundImages,
-                    _framing,
-                    _audioLevels,
-                    _logger);
-                _sources[b.Layer.LayerId] = camSource;
-            }
+            AddCamera(b, session.VerticalRecording, canvasWidth, canvasHeight);
         }
 
         foreach (var overlay in session.Overlays)
         {
-            if (_sources.ContainsKey(overlay.LayerId))
-            {
-                continue;
-            }
-
-            var px = LayerGeometry.ToPixels(overlay.Placement, canvasWidth, canvasHeight);
-            int w = Math.Max(64, px.Width);
-            int h = Math.Max(64, px.Height);
-
-            var src = OverlaySourceFactory?.Invoke(overlay, w, h);
-            if (src is null && overlay.Source is ImageOverlaySource img)
-            {
-                src = new ImageD3D11SceneSource(overlay.LayerId, _deviceManager, img.Path, _backgroundImages, _logger);
-            }
-
-            if (src is not null)
-            {
-                _sources[overlay.LayerId] = src;
-            }
+            AddOverlay(overlay, canvasWidth, canvasHeight);
         }
 
         foreach (var media in session.Media)
         {
-            if (_sources.ContainsKey(media.LayerId))
+            AddMedia(media, canvasWidth, canvasHeight, replace: false);
+        }
+    }
+
+    private bool AddCamera(CameraLayerBinding b, VerticalRecordingSpec? vertical, int canvasWidth, int canvasHeight)
+    {
+        if (_cameraService is null || _sources.ContainsKey(b.Layer.LayerId))
+        {
+            return false;
+        }
+
+        var px = LayerGeometry.ToPixels(b.Placement, canvasWidth, canvasHeight);
+        var camWidth = px.Width;
+        var camHeight = px.Height;
+        if (vertical is not null && vertical.Layout.Placements.TryGetValue(b.Layer.LayerId, out var vPlacement))
+        {
+            var vPx = LayerGeometry.ToPixels(vPlacement, vertical.Encoder.Width, vertical.Encoder.Height);
+            camWidth = Math.Max(camWidth, vPx.Width);
+            camHeight = Math.Max(camHeight, vPx.Height);
+        }
+
+        _sources[b.Layer.LayerId] = new CameraD3D11SceneSource(
+            b.Layer.LayerId,
+            _deviceManager,
+            b.Layer,
+            _cameraService,
+            Math.Max(64, camWidth),
+            Math.Max(64, camHeight),
+            _segmentation,
+            _backgroundImages,
+            _framing,
+            _audioLevels,
+            _logger);
+        return true;
+    }
+
+    private bool AddOverlay(OverlayLayerBinding overlay, int canvasWidth, int canvasHeight)
+    {
+        if (_sources.ContainsKey(overlay.LayerId))
+        {
+            return false;
+        }
+
+        var px = LayerGeometry.ToPixels(overlay.Placement, canvasWidth, canvasHeight);
+        var src = OverlaySourceFactory?.Invoke(overlay, Math.Max(64, px.Width), Math.Max(64, px.Height));
+        if (src is null && overlay.Source is ImageOverlaySource img)
+        {
+            src = new ImageD3D11SceneSource(overlay.LayerId, _deviceManager, img.Path, _backgroundImages, _logger);
+        }
+
+        if (src is null)
+        {
+            return false;
+        }
+
+        _sources[overlay.LayerId] = src;
+        return true;
+    }
+
+    /// <summary>A scene's background: a picture, or a video with its sound on the scene's own channel.</summary>
+    private bool AddMedia(MediaLayerBinding media, int canvasWidth, int canvasHeight, bool replace)
+    {
+        _sources.TryGetValue(media.LayerId, out var old);
+        if ((old is not null && !replace) || string.IsNullOrWhiteSpace(media.FilePath))
+        {
+            return false;
+        }
+
+        var src = MediaSourceFactory?.Invoke(media, canvasWidth, canvasHeight);
+        if (src is null && media.IsVideo)
+        {
+            // Big enough for either orientation, as the same video may be on the vertical canvas too.
+            var size = Math.Max(canvasWidth, canvasHeight);
+            var channel = media.AudioChannel;
+            src = new VideoD3D11SceneSource(
+                media.LayerId, _deviceManager, _ffmpeg.Path, media.FilePath, size, size, maxFps: 60,
+                channel is null ? null : pcm => _audioMixer?.Push(channel, pcm),
+                reason => DiagnosticLine?.Invoke(this, $"[warning] The scene's video '{Path.GetFileName(media.FilePath)}' can't be played: {_redactor.Redact(reason)}"),
+                _logger);
+            if (channel is not null)
             {
-                continue;
+                _mediaAudio[channel] = media.AudioGain;
+                _audioMixer?.AddPushedSource(channel, _liveGains.TryGetValue(channel, out var live) ? live : media.AudioGain);
+            }
+        }
+
+        src ??= new ImageD3D11SceneSource(media.LayerId, _deviceManager, media.FilePath, _backgroundImages, _logger) { CoversPlacement = true };
+        _sources[media.LayerId] = src;
+        if (old is not null)
+        {
+            Release(media.LayerId, old);
+        }
+
+        return true;
+    }
+
+    private readonly ConcurrentDictionary<string, double> _mediaAudio = new(StringComparer.OrdinalIgnoreCase);
+    private volatile IReadOnlyList<string> _desktopWithout = [];
+
+    /// <summary>Lets go of a source that was replaced, once the frame being drawn can no longer be using it.</summary>
+    private void Release(string key, ID3D11SceneSource old)
+    {
+        _frameCache?.Remove(key);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(250).ConfigureAwait(false);
+            await old.DisposeAsync().ConfigureAwait(false);
+        });
+    }
+
+    /// <summary>
+    /// Adds cameras, overlays and scene backgrounds to the running stream: a scene, an overlay or a vertical
+    /// recording set up after it started. Those already in it are left alone, except backgrounds in
+    /// <paramref name="changedMedia"/>, whose file changed. False when nothing is running.
+    /// </summary>
+    public bool AddLayers(
+        IReadOnlyList<CameraLayerBinding> cameras,
+        IReadOnlyList<OverlayLayerBinding> overlays,
+        IReadOnlyList<MediaLayerBinding> media,
+        IReadOnlyCollection<string>? changedMedia = null)
+    {
+        ArgumentNullException.ThrowIfNull(cameras);
+        ArgumentNullException.ThrowIfNull(overlays);
+        ArgumentNullException.ThrowIfNull(media);
+        if (!IsRunning || !_layoutApplied)
+        {
+            return false;
+        }
+
+        var (width, height) = (_canvasWidth, _canvasHeight);
+        foreach (var b in cameras)
+        {
+            if (AddCamera(b, _verticalSpec, width, height))
+            {
+                Place(b.Layer.LayerId, b.StartHidden ? null : b.Placement, b.Crop);
+            }
+        }
+
+        foreach (var o in overlays)
+        {
+            if (AddOverlay(o, width, height))
+            {
+                Place(o.LayerId, o.StartHidden ? null : o.Placement, o.Crop);
+            }
+        }
+
+        foreach (var m in media)
+        {
+            if (AddMedia(m, width, height, changedMedia?.Contains(m.LayerId) == true))
+            {
+                Place(m.LayerId, m.StartHidden ? null : NormalizedRect.Full, NormalizedRect.Full);
+            }
+        }
+
+        return true;
+
+        void Place(string id, NormalizedRect? placement, NormalizedRect crop)
+        {
+            lock (_layoutLock)
+            {
+                _layerCrops[id] = crop;
+                if (placement is { } p)
+                {
+                    _layerPlacements[id] = p;
+                }
+                else
+                {
+                    _layerPlacements.TryRemove(id, out _);
+                }
             }
 
-            var src = MediaSourceFactory?.Invoke(media, canvasWidth, canvasHeight);
-            if (src is null && !string.IsNullOrWhiteSpace(media.FilePath))
+            if (_logger is not null)
             {
-                src = new ImageD3D11SceneSource(media.LayerId, _deviceManager, media.FilePath, _backgroundImages, _logger);
-            }
-
-            if (src is not null)
-            {
-                _sources[media.LayerId] = src;
+                LogLayerAdded(_logger, id);
             }
         }
     }
+
+    /// <summary>Changes the stacking order of the running stream (after <see cref="AddLayers"/>).</summary>
+    public void SetStack(IReadOnlyList<string> stack)
+    {
+        ArgumentNullException.ThrowIfNull(stack);
+        lock (_layoutLock)
+        {
+            _stackOrder = [.. stack];
+        }
+    }
+
+    public Task<bool> SetDesktopWithoutAsync(IReadOnlyList<string> programs, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(programs);
+        _desktopWithout = [.. programs]; // kept for a reconnect's new mixer
+        return _audioMixer?.SetDesktopWithoutAsync(programs, cancellationToken) ?? Task.FromResult(true);
+    }
+
+    [LoggerMessage(LogLevel.Information, "Layer '{Key}' added to the running stream.")]
+    private static partial void LogLayerAdded(ILogger logger, string key);
 
     private WindowsGraphicsCaptureSource? CreateSceneSource(string key, VideoSourceSpec spec)
     {
@@ -1448,9 +1329,13 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 $"picture: {scheduler.FramesWritten} frames out, render loop skipped ahead {scheduler.FramesDropped} time(s), {scheduler.LostTime.TotalMilliseconds:0} ms of picture lost, {scheduler.SlowFrames} slow frame(s) (longest {scheduler.LongestFrame.TotalMilliseconds:0} ms)"));
         }
 
-        foreach (var rec in _secondaryOutputs)
+        foreach (var rec in _outputs?.Recordings ?? [])
         {
-            parts.Add(string.Create(CultureInfo.InvariantCulture, $"{rec.Name}: {rec.Target.FramesWritten} frames out{(rec.HasFailed ? " (stopped)" : string.Empty)}"));
+            if (rec.FramesWritten is { } frames)
+            {
+                var repeated = rec is RecordingOutput { FramesRepeated: > 0 and var r } ? string.Create(CultureInfo.InvariantCulture, $", {r} repeated because its encoder was behind") : string.Empty;
+                parts.Add(string.Create(CultureInfo.InvariantCulture, $"{rec.Name}: {frames} frames out{repeated}"));
+            }
         }
 
         return string.Join("; ", parts);

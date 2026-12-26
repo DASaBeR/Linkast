@@ -18,7 +18,7 @@ public sealed class CaptureSourceItem
 /// <summary>
 /// The order sources are stacked in, per scene: the sources list shows the active scene's order, first =
 /// bottom, and dragging a row restacks it. The stream has one running stack for all its scenes; a live
-/// switch to a scene that doesn't fit it, or a reorder while live, restacks the stream (a short pause).
+/// switch to a scene that doesn't fit it, or a reorder while live, restacks the stream.
 /// </summary>
 public sealed partial class MainViewModel
 {

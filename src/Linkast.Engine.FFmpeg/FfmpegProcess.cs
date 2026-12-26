@@ -20,8 +20,8 @@ public sealed class FfmpegProcess : IAsyncDisposable
     private FfmpegProcess(Process process, Action<string> onStdout, Action<string> onStderr)
     {
         _process = process;
-        _stdoutPump = PumpAsync(process.StandardOutput, onStdout);
-        _stderrPump = PumpAsync(process.StandardError, onStderr);
+        _stdoutPump = OwnThread.Run("FFmpeg output", () => Pump(process.StandardOutput, onStdout));
+        _stderrPump = OwnThread.Run("FFmpeg messages", () => Pump(process.StandardError, onStderr));
         _ = WaitForExitAsync();
     }
 
@@ -81,14 +81,7 @@ public sealed class FfmpegProcess : IAsyncDisposable
                 new StreamError(ErrorCategory.Process, "process.start", "FFmpeg could not be started.", ex.Message), ex);
         }
 
-        try
-        {
-            SharedJob.Value?.Assign(process);
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            // Already in a non-nestable job (rare on Windows 8+). Lifetime binding is best effort.
-        }
+        BindToThisProcess(process);
 
         try
         {
@@ -103,6 +96,19 @@ public sealed class FfmpegProcess : IAsyncDisposable
         }
 
         return new FfmpegProcess(process, onStdout, onStderr);
+    }
+
+    /// <summary>Makes <paramref name="process"/> end when Linkast does, however that happens.</summary>
+    internal static void BindToThisProcess(Process process)
+    {
+        try
+        {
+            SharedJob.Value?.Assign(process);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            // Already in a non-nestable job (rare on Windows 8+), or already ended. Lifetime binding is best effort.
+        }
     }
 
     /// <summary>Asks FFmpeg to finish (writes the FLV trailer), then kills it after <paramref name="grace"/>.</summary>
@@ -178,11 +184,11 @@ public sealed class FfmpegProcess : IAsyncDisposable
         _exited.TrySetResult(_process.ExitCode);
     }
 
-    private static async Task PumpAsync(StreamReader reader, Action<string> sink)
+    private static bool Pump(StreamReader reader, Action<string> sink)
     {
         try
         {
-            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+            while (reader.ReadLine() is { } line)
             {
                 sink(line);
             }
@@ -191,5 +197,7 @@ public sealed class FfmpegProcess : IAsyncDisposable
         {
             // Stream closed by process exit.
         }
+
+        return true;
     }
 }

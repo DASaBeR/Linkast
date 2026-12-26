@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using Linkast.Core;
@@ -9,21 +10,32 @@ using Microsoft.Extensions.Logging;
 namespace Linkast.Platform.Windows.Rendering;
 
 /// <summary>
-/// Owns one secondary recording FFmpeg process together with its video/audio named pipes and GPU output target.
-/// Failures here are isolated from the primary stream attempt.
+/// A recording with its own encoder: one FFmpeg with its picture and sound pipes and its GPU output target.
+/// Both pipes are queued, so it can start and stop next to a running stream without holding the stream up,
+/// and a failure here stays here.
 /// </summary>
-public sealed class RecordingOutput : IAsyncDisposable
+public sealed class RecordingOutput : IExtraRecording
 {
+    /// <summary>
+    /// About a second of pictures while the encoder starts or hiccups, but never more memory than this.
+    /// Beyond it the newest picture is repeated.
+    /// </summary>
+    private const long MaxQueuedVideoBytes = 192L << 20;
+
+    /// <summary>A minute of sound: an encoder that reads nothing for this long is stuck, and the recording ends.</summary>
+    private const long QueuedAudioBytes = 192_000L * 60;
+
     private readonly ConcurrentQueue<string> _recentLines;
-    private int _failed;
-    private string? _detachReason;
+    private readonly QueuedPipeStream _videoPipe;
+    private readonly FfmpegProcess _process;
+    private readonly TaskCompletionSource<string> _detached = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private RecordingOutput(
         string name,
         string path,
         EncoderSettings encoder,
-        NamedPipeServerStream videoPipe,
-        NamedPipeServerStream audioPipe,
+        QueuedPipeStream videoPipe,
+        QueuedPipeStream audioPipe,
         D3D11OutputTarget target,
         FfmpegProcess process,
         ConcurrentQueue<string> recentLines)
@@ -31,10 +43,10 @@ public sealed class RecordingOutput : IAsyncDisposable
         Name = name;
         Path = path;
         Encoder = encoder;
-        VideoPipe = videoPipe;
+        _videoPipe = videoPipe;
         AudioPipe = audioPipe;
         Target = target;
-        Process = process;
+        _process = process;
         _recentLines = recentLines;
     }
 
@@ -44,32 +56,27 @@ public sealed class RecordingOutput : IAsyncDisposable
 
     public EncoderSettings Encoder { get; }
 
-    public NamedPipeServerStream VideoPipe { get; }
-
-    public NamedPipeServerStream AudioPipe { get; }
+    /// <summary>Takes the mixed sound (s16le, 48 kHz stereo).</summary>
+    public QueuedPipeStream AudioPipe { get; }
 
     public D3D11OutputTarget Target { get; }
 
-    public FfmpegProcess Process { get; }
+    public Task<int> Exited => _process.Exited;
 
-    public Task<int> Exited => Process.Exited;
+    public Task<string> Detached => _detached.Task;
 
-    public bool HasFailed => Volatile.Read(ref _failed) == 1;
+    public long? FramesWritten => Target.FramesWritten;
 
-    public string? DetachReason => Volatile.Read(ref _detachReason);
+    /// <summary>Pictures repeated because the encoder was behind.</summary>
+    public long FramesRepeated => _videoPipe.Repeated;
 
-    public IReadOnlyList<string> RecentLines => _recentLines.ToArray();
+    public string Summary => string.Create(CultureInfo.InvariantCulture,
+        $"{Name} {Encoder.Width}x{Encoder.Height} {Encoder.VideoKbps} kbps ({Encoder.EncoderId})");
 
-    /// <summary>Marks this recording as failed. Returns true only on the first call so events fire once.</summary>
-    public bool TryMarkFailed() => Interlocked.Exchange(ref _failed, 1) == 0;
+    public IReadOnlyList<string> RecentLines => [.. _recentLines];
 
-    public void NoteDetachReason(string? reason)
-    {
-        if (!string.IsNullOrWhiteSpace(reason))
-        {
-            Interlocked.CompareExchange(ref _detachReason, reason, null);
-        }
-    }
+    /// <summary>Its picture or sound could no longer be delivered.</summary>
+    public void NoteDetached(string reason) => _detached.TrySetResult(reason);
 
     public static RecordingOutput Start(
         D3D11DeviceManager devices,
@@ -90,49 +97,32 @@ public sealed class RecordingOutput : IAsyncDisposable
 
         var videoPipeName = $"linkast-video-{Guid.NewGuid():N}";
         var audioPipeName = $"linkast-audio-{Guid.NewGuid():N}";
-        var videoPipePath = @"\\.\pipe\" + videoPipeName;
-        var audioPipePath = @"\\.\pipe\" + audioPipeName;
-        var nv12Size = (int)(encoder.Width * encoder.Height * 1.5);
 
-        NamedPipeServerStream? videoPipe = null;
-        NamedPipeServerStream? audioPipe = null;
+        // Checked before anything is opened.
+        var args = FfmpegArgumentBuilder.BuildSinglePipe(new SinglePipeFfmpegJob(
+            VideoPipePath: @"\\.\pipe\" + videoPipeName,
+            Width: encoder.Width,
+            Height: encoder.Height,
+            Fps: encoder.Fps,
+            AudioPipePath: @"\\.\pipe\" + audioPipeName,
+            Encoder: encoder,
+            PublishUrl: null,
+            TcUrl: null,
+            RecordingPath: path));
+        var frameSize = encoder.Width * encoder.Height * 3 / 2;
+        QueuedPipeStream? videoPipe = null;
+        QueuedPipeStream? audioPipe = null;
         D3D11OutputTarget? target = null;
         try
         {
-            videoPipe = new NamedPipeServerStream(
-                videoPipeName,
-                PipeDirection.Out,
-                1,
-                PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                0,
-                nv12Size * 4);
-
-            audioPipe = new NamedPipeServerStream(
-                audioPipeName,
-                PipeDirection.Out,
-                1,
-                PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                0,
-                192000);
-
+            videoPipe = new QueuedPipeStream(
+                NewPipe(videoPipeName, frameSize * 2),
+                Math.Max(4L * frameSize, Math.Min((long)encoder.Fps * frameSize, MaxQueuedVideoBytes)),
+                repeatWhenFull: true);
+            audioPipe = new QueuedPipeStream(NewPipe(audioPipeName, 192000), QueuedAudioBytes);
             target = new D3D11OutputTarget(devices, name, encoder.Width, encoder.Height, videoPipe, isPrimary: false, logger);
 
-            var job = new SinglePipeFfmpegJob(
-                VideoPipePath: videoPipePath,
-                Width: encoder.Width,
-                Height: encoder.Height,
-                Fps: encoder.Fps,
-                AudioPipePath: audioPipePath,
-                Encoder: encoder,
-                PublishUrl: null,
-                TcUrl: null,
-                RecordingPath: path);
-
-            var args = FfmpegArgumentBuilder.BuildSinglePipe(job);
             onDiagnosticLine?.Invoke(redactor.Redact($"ffmpeg [{name}]: " + string.Join(' ', args)));
-
             var recentLines = new ConcurrentQueue<string>();
             var process = FfmpegProcess.Start(
                 ffmpegPath,
@@ -157,108 +147,59 @@ public sealed class RecordingOutput : IAsyncDisposable
         }
     }
 
-    public async Task<StreamError?> HandshakeAsync(MediaOutputScheduler scheduler, TimeSpan timeout, CancellationToken ct)
+    private static NamedPipeServerStream NewPipe(string name, int bufferSize) =>
+        new(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 0, bufferSize);
+
+    /// <summary>
+    /// Waits until its FFmpeg runs and reads, so that picture and sound can be attached at the same moment and
+    /// little has to be queued. Returns why it didn't start, or null.
+    /// </summary>
+    public async Task<StreamError?> WaitUntilReadyAsync(TimeSpan timeout, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(scheduler);
-
-        using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        connectCts.CancelAfter(timeout);
-
-        try
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var wait = Task.Delay(timeout, limit.Token);
+        var first = await Task.WhenAny(_videoPipe.Connected, Exited, wait).ConfigureAwait(false);
+        await limit.CancelAsync().ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (first == _videoPipe.Connected)
         {
-            var videoConnect = VideoPipe.WaitForConnectionAsync(connectCts.Token);
-            var first = await Task.WhenAny(videoConnect, Process.Exited).ConfigureAwait(false);
-            if (first == Process.Exited)
-            {
-                await connectCts.CancelAsync().ConfigureAwait(false);
-                return ClassifyEarlyExit(Process, _recentLines);
-            }
-            await videoConnect.ConfigureAwait(false);
-
-            scheduler.RenderSingleFrame(Target);
-
-            var audioConnect = AudioPipe.WaitForConnectionAsync(connectCts.Token);
-            first = await Task.WhenAny(audioConnect, Process.Exited).ConfigureAwait(false);
-            if (first == Process.Exited)
-            {
-                await connectCts.CancelAsync().ConfigureAwait(false);
-                return ClassifyEarlyExit(Process, _recentLines);
-            }
-            await audioConnect.ConfigureAwait(false);
-
             return null;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            bool videoConnected = VideoPipe.IsConnected;
-            bool audioConnected = AudioPipe.IsConnected;
-            bool isAlive = !Process.HasExited;
-            int? exitCode = Process.ExitCode;
-            string lastErrorText = string.Join(Environment.NewLine, _recentLines);
 
-            Process.Kill();
-
-            var detail = $"Pipes: video={(videoConnected ? "connected" : "waiting")}, audio={(audioConnected ? "connected" : "waiting")}. " +
-                $"Process: {(isAlive ? $"running (PID {Process.ProcessId})" : $"exited with code {exitCode}")}." +
-                (string.IsNullOrWhiteSpace(lastErrorText) ? "" : $" Stderr: {lastErrorText}");
-
-            return new StreamError(ErrorCategory.Process, "pipe.connect_timeout", "FFmpeg failed to connect to internal media pipes.", detail);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            Process.Kill();
-            throw;
-        }
-        catch (IOException ex)
-        {
-            await connectCts.CancelAsync().ConfigureAwait(false);
-            if (Process.HasExited)
-            {
-                return ClassifyEarlyExit(Process, _recentLines);
-            }
-
-            var winner = await Task.WhenAny(Process.Exited, Task.Delay(500, CancellationToken.None)).ConfigureAwait(false);
-            if (winner == Process.Exited)
-            {
-                return ClassifyEarlyExit(Process, _recentLines);
-            }
-
-            Process.Kill();
-            return new StreamError(ErrorCategory.Process, "pipe.io_error", "Failed to communicate with FFmpeg media pipes.", ex.Message);
-        }
+        return first == Exited
+            ? ExitError(this)
+            : new StreamError(ErrorCategory.Process, "pipe.connect_timeout", "The recording's FFmpeg did not start in time.", string.Join(Environment.NewLine, _recentLines));
     }
 
     public async Task StopAsync(TimeSpan grace)
     {
         Target.TryDetach();
-        await VideoPipe.DisposeAsync().ConfigureAwait(false);
-        await AudioPipe.DisposeAsync().ConfigureAwait(false);
-        await Process.StopAsync(grace).ConfigureAwait(false);
+
+        // Both at once: FFmpeg reads them in turns, so one can't empty while the other waits.
+        await Task.WhenAll(_videoPipe.CompleteAsync(grace), AudioPipe.CompleteAsync(grace)).ConfigureAwait(false);
+        await ((Task)Exited).WaitAsync(grace).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await _process.StopAsync(grace).ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()
     {
-        await Process.DisposeAsync().ConfigureAwait(false);
+        await _process.DisposeAsync().ConfigureAwait(false);
         Target.Dispose();
-        await VideoPipe.DisposeAsync().ConfigureAwait(false);
+        await _videoPipe.DisposeAsync().ConfigureAwait(false);
         await AudioPipe.DisposeAsync().ConfigureAwait(false);
     }
 
-    internal static StreamError ClassifyEarlyExit(FfmpegProcess process, ConcurrentQueue<string> recentLines)
+    /// <summary>What an ended recording's FFmpeg said about it, in plain words.</summary>
+    internal static StreamError ExitError(IExtraRecording output)
     {
-        var exitCode = process.ExitCode ?? -1;
-        var lines = recentLines.ToArray();
-        var classified = ErrorClassifier.ClassifyExit(exitCode, lines);
-        if (classified.Code != "process.exit")
-        {
-            return classified;
-        }
-
-        var stderr = string.Join(Environment.NewLine, lines);
-        return new StreamError(
-            ErrorCategory.Process,
-            "ffmpeg.early_exit",
-            "FFmpeg exited unexpectedly during startup.",
-            string.IsNullOrWhiteSpace(stderr) ? $"Exit code {exitCode}." : $"Exit code {exitCode}: {stderr}");
+        var exitCode = output.Exited.Result;
+        var classified = ErrorClassifier.ClassifyExit(exitCode, output.RecentLines);
+        return classified.Code != "process.exit"
+            ? classified
+            : new StreamError(
+                ErrorCategory.Process,
+                "recording.exit",
+                string.Create(CultureInfo.InvariantCulture, $"The recording encoder exited unexpectedly (exit code {exitCode})."),
+                classified.Detail);
     }
 }

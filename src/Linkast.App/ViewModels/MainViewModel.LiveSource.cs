@@ -11,7 +11,7 @@ namespace Linkast.App.ViewModels;
 /// Each scene's own game, window or display, and each scene's own overlays. The Capture card shows and
 /// edits the active scene's capture. While live, every distinct capture of the stream's scenes runs as its
 /// own FFmpeg input, so a scene switch only shows one and hides the others; a capture that is not in the
-/// stream yet (a game started later, or a new choice on the card) restarts the pipeline with a short pause.
+/// stream yet (a game started later, or a new choice on the card) is added to it.
 /// Each captured window's sound has its own fader, heard only while its scene is on.
 /// </summary>
 public sealed partial class MainViewModel
@@ -267,7 +267,7 @@ public sealed partial class MainViewModel
 
     /// <summary>
     /// Makes the running stream capture what its scenes ask for. The same captures and sounds only need
-    /// the active scene's capture shown; anything new or gone restarts the pipeline (a short pause).
+    /// the active scene's capture shown; anything new or gone is added or taken out.
     /// </summary>
     private void ApplyLiveSourceSwitch()
     {
@@ -304,8 +304,8 @@ public sealed partial class MainViewModel
             _liveAudio = audio;
             _liveStack = stack;
             AppendLog(sameSources
-                ? $"'{Webcam.ActiveLayout.Name}' stacks its sources in a new order. Viewers see a short pause."
-                : $"The stream now captures {(captures.Count == 0 ? "nothing (cameras and overlays only)" : string.Join(", ", captures.Select(c => Describe(c.Source))))}. Viewers see a short pause.");
+                ? $"'{Webcam.ActiveLayout.Name}' stacks its sources in a new order."
+                : $"The stream now captures {(captures.Count == 0 ? "nothing (cameras and overlays only)" : string.Join(", ", captures.Select(c => Describe(c.Source))))}.");
         }
     }
 
@@ -322,7 +322,7 @@ public sealed partial class MainViewModel
 
     /// <summary>
     /// Shows the active scene's capture where the scene wants it and hides every other one. A capture the
-    /// stream doesn't have yet needs a restart, which <see cref="ApplyLiveSourceSwitch"/> does.
+    /// stream doesn't have yet is added, which <see cref="ApplyLiveSourceSwitch"/> does.
     /// </summary>
     private async Task SendCapturesAsync()
     {

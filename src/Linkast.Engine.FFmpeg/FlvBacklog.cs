@@ -30,6 +30,12 @@ internal sealed class FlvBacklog
     private bool _headerSeen;
     private bool _passthrough;
 
+    /// <summary>
+    /// Sees every whole tag as it comes in, before any is dropped: a recording copied from the stream. Told
+    /// whether the tag is a header (FLV header, metadata, codec setup) and whether it is a key frame.
+    /// </summary>
+    public Action<byte[], bool, bool>? OnTag { get; set; }
+
     /// <summary>Bytes waiting (whole tags and any partial tag still arriving).</summary>
     public long Bytes { get; private set; }
 
@@ -193,7 +199,9 @@ internal sealed class FlvBacklog
                 return;
             }
 
-            _units.AddLast(new Unit(_pending.AsSpan(0, HeaderSize).ToArray(), Kind.Keep, null));
+            var header = _pending.AsSpan(0, HeaderSize).ToArray();
+            _units.AddLast(new Unit(header, Kind.Keep, null));
+            OnTag?.Invoke(header, true, false);
             _headerSeen = true;
             at = HeaderSize;
         }
@@ -214,7 +222,9 @@ internal sealed class FlvBacklog
 
             // Only tags that may be dropped measure the backlog: a kept header (timestamp 0) can wait in
             // the queue for as long as the sender is not connected.
-            _units.AddLast(new Unit(tag.ToArray(), kind, kind == Kind.Keep ? null : timestamp));
+            var data = tag.ToArray();
+            _units.AddLast(new Unit(data, kind, kind == Kind.Keep ? null : timestamp));
+            OnTag?.Invoke(data, kind == Kind.Keep, kind == Kind.KeyFrame);
             at += total;
         }
 

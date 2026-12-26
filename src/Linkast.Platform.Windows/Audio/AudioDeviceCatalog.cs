@@ -50,6 +50,17 @@ public static class AudioDeviceCatalog
     /// </summary>
     public static IReadOnlySet<string> ProgramsWithSound()
     {
+        var pids = ProcessesWithSound();
+        var self = (uint)Environment.ProcessId;
+        return ProgramProcesses.Snapshot()
+            .Where(p => pids.Contains(p.ProcessId) && p.ProcessId != self)
+            .Select(p => p.ExeName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The processes behind <see cref="ProgramsWithSound"/>, Linkast included.</summary>
+    internal static HashSet<uint> ProcessesWithSound()
+    {
         var pids = new HashSet<uint>();
         try
         {
@@ -75,10 +86,6 @@ public static class AudioDeviceCatalog
             // No sound devices, or the audio service is restarting: no programs then.
         }
 
-        var self = (uint)Environment.ProcessId;
-        return ProgramProcesses.Snapshot()
-            .Where(p => pids.Contains(p.ProcessId) && p.ProcessId != self)
-            .Select(p => p.ExeName)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return pids;
     }
 }

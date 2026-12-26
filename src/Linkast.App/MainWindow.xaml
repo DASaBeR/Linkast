@@ -649,7 +649,7 @@
                                 <Grid>
 
                                     <!-- ===== Capture ===== -->
-                                    <!-- The capture can change while live: the stream switches to the new game with a short pause. -->
+                                    <!-- The capture can change while live: the stream switches to the new game. -->
                                     <StackPanel Visibility="{Binding IsSelected, ElementName=TabSource, Converter={StaticResource BoolToVis}}">
                                         <Border Style="{StaticResource TabSection}" BorderThickness="0">
                                             <StackPanel>
@@ -667,7 +667,7 @@
                                                     </TextBlock>
                                                 </DockPanel>
                                                 <TextBlock Style="{StaticResource Linkast.Text.Hint}" Margin="0,0,0,12"
-                                                           Text="Each scene has its own game, window or display. While live, switching scenes is instant; a new game here shows after a short pause." />
+                                                           Text="Each scene has its own game, window or display. While live, switching scenes is instant; a new game here shows a moment later." />
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*" />
@@ -864,7 +864,7 @@
                                                 <!-- Apps on their own fader: music, a browser, a voice chat. -->
                                                 <TextBlock Text="Apps on their own fader" FontWeight="SemiBold" Margin="0,20,0,4" />
                                                 <TextBlock Style="{StaticResource Linkast.Text.Hint}" TextWrapping="Wrap" Margin="0,0,0,8"
-                                                           Text="Take only the sound of one program, such as Spotify, a browser or Discord, with its own fader. It is found again when it restarts. Works while live." />
+                                                           Text="Take only the sound of one program, such as Spotify, a browser or Discord, with its own fader. Desktop audio then leaves it out, so its fader is all viewers hear of it. Works while live." />
                                                 <ItemsControl ItemsSource="{Binding AppAudioSources}" Focusable="False">
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate>
@@ -896,6 +896,9 @@
                                                               DropDownOpened="OnAppAudioDropDownOpened" AutomationProperties.Name="App to add"
                                                               ToolTip="Programs playing sound now come first. Start the program (and play something) if it isn't listed." />
                                                 </DockPanel>
+                                                <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Give every app that plays sound its own fader" Margin="0,10,0,0" HorizontalAlignment="Left"
+                                                          IsChecked="{Binding AddAppFadersAutomatically}" IsEnabled="{Binding CanCaptureAppAudio}"
+                                                          ToolTip="Adds a fader by itself when an app starts playing sound (up to 8). One you remove stays away until Linkast restarts." />
                                                 <TextBlock Style="{StaticResource Linkast.Text.Hint}" Margin="0,6,0,0" TextWrapping="Wrap"
                                                            Visibility="{Binding CanCaptureAppAudio, Converter={x:Static vm:Converters.InverseBoolToVisibility}}"
                                                            Text="Taking one app's sound needs Windows 10 version 2004 or later." />
@@ -905,7 +908,7 @@
                                                         <TextBlock DockPanel.Dock="Left" Style="{StaticResource Linkast.Text.Glyph}" Text="&#xE7BA;" FontSize="13" Margin="0,0,10,0"
                                                                    Foreground="{DynamicResource Linkast.Warning}" VerticalAlignment="Top" />
                                                         <TextBlock TextWrapping="Wrap"
-                                                                   Text="These apps are also in Desktop audio, so viewers hear them twice (louder, with an echo). Mute Desktop audio in the mixer, or turn it off, to hear each app once on its own fader." />
+                                                                   Text="Viewers hear these apps twice: Desktop audio can leave them out only on Windows' default output device. Choose the default device above, or mute Desktop audio in the mixer." />
                                                     </DockPanel>
                                                 </Border>
                                             </StackPanel>
@@ -1133,7 +1136,7 @@
                                                             <TextBlock Text="{Binding SceneMediaName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding SceneMediaName}" />
                                                         </DockPanel>
                                                         <TextBlock Style="{StaticResource Linkast.Text.Hint}" Margin="0,8,0,0"
-                                                                   Text="The background covers the game and sits below cameras and overlays. A video loops and has its own fader. A new or changed background shows on stream the next time you go live." />
+                                                                   Text="The background covers the game and sits below cameras and overlays. A video loops and has its own fader. A new or changed background shows on stream at once." />
                                                     </StackPanel>
                                                 </Grid>
                                             </StackPanel>
@@ -1456,22 +1459,25 @@
 
                                     <!-- ===== Recording ===== -->
                                     <StackPanel Visibility="{Binding IsSelected, ElementName=TabRecording, Converter={StaticResource BoolToVis}}">
-                                        <Border Style="{StaticResource LockedNotice}">
-                                            <DockPanel>
-                                                <TextBlock Style="{StaticResource Linkast.Text.Glyph}" Text="&#xE72E;" FontSize="13" Margin="0,0,10,0" Foreground="{DynamicResource Linkast.Info}" />
-                                                <TextBlock TextWrapping="Wrap" Text="Recording settings can't change during a stream or recording. They apply next time." />
-                                            </DockPanel>
-                                        </Border>
-                                        <Border Style="{StaticResource TabSection}" Padding="16,12">
-                                            <TextBlock Text="{Binding RecordingSummary}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                        </Border>
-                                        <Border Style="{StaticResource TabSection}" IsEnabled="{Binding CanEditSettings}">
+                                        <Border Style="{StaticResource TabSection}">
                                             <StackPanel>
-                                                <TextBlock Text="When I go live" Style="{StaticResource Linkast.Card.Title}" />
-                                                <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Also record when I go live" IsChecked="{Binding RecordWhenLive}" HorizontalAlignment="Left"
-                                                          ToolTip="Saves every stream to a file on this PC as well. With 'Same as stream' it costs almost nothing extra." />
-                                                <Grid Margin="0,12,0,0">
+                                                <TextBlock Text="Record" Style="{StaticResource Linkast.Card.Title}" />
+                                                <DockPanel>
+                                                    <Button DockPanel.Dock="Left" Style="{StaticResource Linkast.Button.Secondary}" Command="{Binding ToggleRecordingCommand}" MinWidth="150" Margin="0,0,14,0"
+                                                            ToolTip="{Binding RecordButtonTooltip}" AutomationProperties.Name="{Binding RecordButtonText}">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Style="{StaticResource Linkast.Text.Glyph}" Text="&#xE7C8;" FontSize="13" Margin="0,0,8,0" Foreground="{DynamicResource Linkast.Error}" />
+                                                            <TextBlock Text="{Binding RecordButtonText}" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <TextBlock Text="{Binding RecordingStatusText}" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                                </DockPanel>
+                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" Margin="0,8,0,0" TextWrapping="Wrap"
+                                                           Text="Works before, during and after a stream. Stop and start as often as you like: the stream goes on, and every start makes a new file." />
+                                                <Grid Margin="0,14,0,0">
                                                     <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="2*" />
+                                                        <ColumnDefinition Width="12" />
                                                         <ColumnDefinition Width="2*" />
                                                         <ColumnDefinition Width="12" />
                                                         <ColumnDefinition Width="*" />
@@ -1480,27 +1486,39 @@
                                                         <Label Content="Recording _quality" Target="{Binding ElementName=RecordingQualityBox}" Style="{StaticResource Linkast.Label.Field}" Margin="0,0,0,5" />
                                                         <ComboBox x:Name="RecordingQualityBox" ItemsSource="{Binding RecordingQualities}" SelectedItem="{Binding SelectedRecordingQuality}" />
                                                     </StackPanel>
-                                                    <StackPanel Grid.Column="2" Visibility="{Binding IsCustomRecordingQuality, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel Grid.Column="2">
+                                                        <Label Content="File _type" Target="{Binding ElementName=RecordingFormatBox}" Style="{StaticResource Linkast.Label.Field}" Margin="0,0,0,5" />
+                                                        <ComboBox x:Name="RecordingFormatBox" ItemsSource="{Binding RecordingFormats}" SelectedItem="{Binding SelectedRecordingFormat}"
+                                                                  ToolTip="MP4 opens in every video editor. Both types stay playable if Linkast or the PC stops suddenly." />
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="4" Visibility="{Binding IsCustomRecordingQuality, Converter={StaticResource BoolToVis}}">
                                                         <Label Content="Recording _bitrate (kbps)" Target="{Binding ElementName=RecordingBitrateBox}" Style="{StaticResource Linkast.Label.Field}" Margin="0,0,0,5" />
                                                         <TextBox x:Name="RecordingBitrateBox" Text="{Binding RecordingBitrateKbps, UpdateSourceTrigger=PropertyChanged}" />
                                                     </StackPanel>
                                                 </Grid>
-                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}"
+                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" Text="{Binding RecordingSizeText}" TextWrapping="Wrap" />
+                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" TextWrapping="Wrap"
+                                                           Visibility="{Binding IsMainRecording, Converter={StaticResource BoolToVis}}"
+                                                           Text="Changes apply to the next file." />
+                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" TextWrapping="Wrap"
                                                            Visibility="{Binding IsCustomRecordingQuality, Converter={StaticResource BoolToVis}}"
-                                                           Text="The recording is encoded separately, which uses more of the graphics card." />
-                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" Foreground="{DynamicResource Linkast.Warning}"
+                                                           Text="During a stream this recording is encoded separately, which uses more of the graphics card." />
+                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" Foreground="{DynamicResource Linkast.Warning}" TextWrapping="Wrap"
                                                            Visibility="{Binding ShowSoftwareExtraOutputWarning, Converter={StaticResource BoolToVis}}"
                                                            Text="Recording separately with the CPU encoder uses a lot of CPU. A graphics card encoder is recommended." />
+                                                <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Also record when I go live" IsChecked="{Binding RecordWhenLive}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                                                          ToolTip="Starts a recording with every stream. With 'Same as stream' it costs almost nothing extra." />
+                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" Text="{Binding RecordingSummary}" TextWrapping="Wrap" />
                                             </StackPanel>
                                         </Border>
                                         <Border Style="{StaticResource TabSection}">
                                             <StackPanel>
                                                 <TextBlock Text="Vertical recording" Style="{StaticResource Linkast.Card.Title}" />
                                                 <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Also record vertical (Shorts, Reels, TikTok)"
-                                                          IsChecked="{Binding VerticalRecordingEnabled}" IsEnabled="{Binding CanEditSettings}" HorizontalAlignment="Left"
-                                                          ToolTip="Records a vertical 9:16 file from a vertical scene at the same time as your landscape stream or recording." />
+                                                          IsChecked="{Binding VerticalRecordingEnabled}" HorizontalAlignment="Left"
+                                                          ToolTip="Records a vertical 9:16 file from a vertical scene next to your landscape stream or recording. Can be switched on and off while live." />
                                                 <StackPanel Visibility="{Binding VerticalRecordingEnabled, Converter={StaticResource BoolToVis}}" Margin="0,10,0,0">
-                                                    <Grid Visibility="{Binding HasVerticalScene, Converter={StaticResource BoolToVis}}" IsEnabled="{Binding CanEditSettings}">
+                                                    <Grid Visibility="{Binding HasVerticalScene, Converter={StaticResource BoolToVis}}">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="2*" />
                                                             <ColumnDefinition Width="12" />
@@ -1512,16 +1530,16 @@
                                                             <Label Content="_Vertical scene" Target="{Binding ElementName=VerticalSceneBox}" Style="{StaticResource Linkast.Label.Field}" Margin="0,0,0,5" />
                                                             <ComboBox x:Name="VerticalSceneBox" ItemsSource="{Binding VerticalScenes}" SelectedItem="{Binding SelectedVerticalScene}" />
                                                         </StackPanel>
-                                                        <StackPanel Grid.Column="2">
+                                                        <StackPanel Grid.Column="2" IsEnabled="{Binding CanEditVerticalSize}">
                                                             <Label Content="Vertical _size" Target="{Binding ElementName=VerticalSizeBox}" Style="{StaticResource Linkast.Label.Field}" Margin="0,0,0,5" />
                                                             <ComboBox x:Name="VerticalSizeBox" ItemsSource="{Binding VerticalSizes}" SelectedItem="{Binding SelectedVerticalSize}" />
                                                         </StackPanel>
-                                                        <StackPanel Grid.Column="4">
+                                                        <StackPanel Grid.Column="4" IsEnabled="{Binding CanEditVerticalSize}">
                                                             <Label Content="Vertical b_itrate (kbps)" Target="{Binding ElementName=VerticalBitrateBox}" Style="{StaticResource Linkast.Label.Field}" Margin="0,0,0,5" />
                                                             <TextBox x:Name="VerticalBitrateBox" Text="{Binding VerticalRecordingBitrateKbps, UpdateSourceTrigger=PropertyChanged}" />
                                                         </StackPanel>
                                                     </Grid>
-                                                    <StackPanel Visibility="{Binding HasVerticalScene, Converter={x:Static vm:Converters.InverseBoolToVisibility}}" IsEnabled="{Binding CanEditSettings}">
+                                                    <StackPanel Visibility="{Binding HasVerticalScene, Converter={x:Static vm:Converters.InverseBoolToVisibility}}">
                                                         <Button Style="{StaticResource Linkast.Button.Secondary}" Content="Add a vertical scene" HorizontalAlignment="Left"
                                                                 Command="{Binding AddVerticalSceneCommand}" />
                                                     </StackPanel>
@@ -1541,18 +1559,25 @@
                                                     <Button DockPanel.Dock="Right" Style="{StaticResource Linkast.Button.Secondary}" Content="Open" Margin="8,0,0,0"
                                                             Command="{Binding OpenRecordingFolderCommand}" ToolTip="Open the recordings folder" />
                                                     <Button DockPanel.Dock="Right" Style="{StaticResource Linkast.Button.Secondary}" Content="Change…" Margin="8,0,0,0"
-                                                            IsEnabled="{Binding CanEditSettings}"
                                                             Command="{Binding ChooseRecordingFolderCommand}" ToolTip="Choose where recordings are saved" />
                                                     <TextBox Text="{Binding RecordingFolder, Mode=OneWay}" IsReadOnly="True" AutomationProperties.Name="Recordings folder" />
                                                 </DockPanel>
-                                                <CheckBox Content="Make an MP4 copy when a recording ends" IsChecked="{Binding RemuxRecordingsToMp4}" Margin="0,10,0,0"
-                                                          IsEnabled="{Binding CanEditSettings}"
-                                                          ToolTip="Recordings are saved as MKV, which survives a crash or power cut. MP4 plays in more editors and phones; the copy is quick and keeps the quality." />
-                                                <DockPanel Margin="0,12,0,0" Visibility="{Binding LastRecordingText, Converter={x:Static vm:Converters.NotNullToVisibility}}">
-                                                    <Button DockPanel.Dock="Right" Style="{StaticResource Linkast.Button.Secondary}" Content="Open folder" Margin="8,0,0,0"
-                                                            Command="{Binding OpenRecordingFolderCommand}" ToolTip="Open the recordings folder" />
-                                                    <TextBlock Style="{StaticResource Linkast.Text.Hint}" Text="{Binding LastRecordingText}" VerticalAlignment="Center" Margin="0" />
-                                                </DockPanel>
+                                                <ItemsControl ItemsSource="{Binding SavedRecordings}" Focusable="False" Margin="0,12,0,0"
+                                                              Visibility="{Binding HasSavedRecordings, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Saved recordings">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <DockPanel Margin="0,0,0,6">
+                                                                <Button DockPanel.Dock="Right" Style="{StaticResource Linkast.Button.Subtle}" MinHeight="28" Padding="10,2" Content="Show in folder"
+                                                                        Command="{Binding DataContext.ShowSavedRecordingCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                        CommandParameter="{Binding}" />
+                                                                <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}">
+                                                                    <Run Text="{Binding Name, Mode=OneWay}" />
+                                                                    <Run Text="{Binding Details, Mode=OneWay}" Foreground="{DynamicResource Linkast.TextTertiary}" />
+                                                                </TextBlock>
+                                                            </DockPanel>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
@@ -1602,10 +1627,9 @@
                                 <TextBlock Style="{StaticResource Linkast.Text.Hint}" Margin="0,8,0,0" Foreground="{DynamicResource Linkast.Warning}"
                                            Visibility="{Binding IsEnding, Converter={StaticResource BoolToVis}}" AutomationProperties.LiveSetting="Polite"
                                            Text="{Binding EndingSecondsLeft, StringFormat=The stream ends in {0} s. Press End stream again to end now.}" />
-                                <!-- Quick actions: all work instantly while live and before going live. Record only without a stream. -->
+                                <!-- Quick actions: all work instantly while live and before going live. -->
                                 <UniformGrid Columns="3" Margin="0,8,-6,0">
                                     <Button Style="{StaticResource Linkast.Button.Secondary}" Command="{Binding ToggleRecordingCommand}" Margin="0,0,6,0" Padding="4,6"
-                                            IsEnabled="{Binding IsBroadcasting, Converter={x:Static vm:Converters.InverseBool}}"
                                             ToolTip="{Binding RecordButtonTooltip}"
                                             AutomationProperties.Name="{Binding RecordButtonText}">
                                         <StackPanel Orientation="Horizontal">
@@ -1630,8 +1654,8 @@
                                         </StackPanel>
                                     </ToggleButton>
                                 </UniformGrid>
-                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" Text="{Binding LastRecordingText}" Margin="0,8,0,0"
-                                           Visibility="{Binding LastRecordingText, Converter={x:Static vm:Converters.NotNullToVisibility}}" />
+                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" Text="{Binding RecordingStatusText}" Margin="0,8,0,0"
+                                           Visibility="{Binding IsMainRecording, Converter={StaticResource BoolToVis}}" />
                             </StackPanel>
                         </Border>
 

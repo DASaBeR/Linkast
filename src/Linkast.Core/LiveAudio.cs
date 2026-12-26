@@ -55,4 +55,10 @@ public interface ILiveAudioControl
     /// when the engine can't (then the boost applies from the next stream).
     /// </summary>
     Task<bool> SetMicrophoneBoostAsync(double db, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>
+    /// Leaves programs ("Spotify.exe") out of desktop audio because they have channels of their own. False when
+    /// the engine or the chosen output device can't.
+    /// </summary>
+    Task<bool> SetDesktopWithoutAsync(IReadOnlyList<string> programs, CancellationToken cancellationToken = default) => Task.FromResult(false);
 }
