@@ -53,3 +53,4 @@ date,commit,version,scope,result,passed,failed,skipped,minutes,cpu,report
 2026-12-26-1657,081a418,1.3.7,all,PASS,631,0,32,1.1,"12th Gen Intel(R) Core(TM) i5-12400F",2026-12-26-1657-081a418.md
 2026-12-26-1741,081a418,1.3.8,all,FAIL,630,1,32,1.2,"12th Gen Intel(R) Core(TM) i5-12400F",2026-12-26-1741-081a418.md
 2026-12-26-1744,081a418,1.3.8,all,PASS,646,0,17,3.5,"12th Gen Intel(R) Core(TM) i5-12400F",2026-12-26-1744-081a418.md
+2026-12-26-1752,425286c,1.3.8,unit,PASS,616,0,7,0.8,"12th Gen Intel(R) Core(TM) i5-12400F",2026-12-26-1752-425286c.md

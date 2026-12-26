@@ -290,7 +290,7 @@ public sealed partial class D3D11StreamEngine : ILiveRecordingControl
             if (!exited)
             {
                 // A broken pipe is usually the first sign of an FFmpeg that is just ending: it knows why.
-                await Task.WhenAny(recording.Exited, Task.Delay(500)).ConfigureAwait(false);
+                await ((Task)recording.Exited).WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 exited = recording.Exited.IsCompleted;
             }
 
