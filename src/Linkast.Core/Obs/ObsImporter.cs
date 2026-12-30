@@ -26,7 +26,7 @@ public sealed record ObsCapture(ObsCaptureKind Kind, int? MonitorIndex, string? 
 public sealed record ObsCamera(string Name, string DeviceName, NormalizedRect? Placement);
 
 /// <param name="Url">The page of a browser source (it often contains an account token).</param>
-public sealed record ObsOverlay(string Name, OverlayKind Kind, Secret? Url, string? ImagePath, int PageWidth, int PageHeight, NormalizedRect? Placement);
+public sealed record ObsOverlay(string Name, OverlayKind Kind, Secret? Url, string? ImagePath, int PageWidth, int PageHeight, NormalizedRect? Placement, string? Css = null);
 
 /// <summary>Everything Linkast can take over from one OBS profile and its current scene.</summary>
 public sealed record ObsImport
@@ -423,7 +423,7 @@ public static class ObsImporter
 
                     var w = Int(settings, "width") ?? 800;
                     var h = Int(settings, "height") ?? 600;
-                    overlays.Add(new ObsOverlay(name, OverlayKind.Web, new Secret(url), null, w, h, Place(item, (w, h), baseW, baseH)));
+                    overlays.Add(new ObsOverlay(name, OverlayKind.Web, new Secret(url), null, w, h, Place(item, (w, h), baseW, baseH), Str(settings, "css")));
                     break;
                 case "image_source":
                     var file = Str(settings, "file");

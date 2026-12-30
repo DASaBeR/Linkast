@@ -44,12 +44,13 @@ public class OverlayTests
     {
         var s = new LinkastSettings
         {
-            Overlays = new OverlaySettings { Items = [new OverlayConfig { LayerId = "alerts", Kind = OverlayKind.Web, PageWidth = 99999, PageHeight = 1 }] },
+            Overlays = new OverlaySettings { Items = [new OverlayConfig { LayerId = "alerts", Kind = OverlayKind.Web, PageWidth = 99999, PageHeight = 1, CustomCss = new string('x', OverlayConfig.MaxCssLength + 1) }] },
         };
         var web = SettingsSerializer.Sanitize(s).Overlays.Items[0];
         Assert.Equal(OverlayKind.Web, web.Kind);
         Assert.Equal(3840, web.PageWidth);
         Assert.Equal(100, web.PageHeight);
+        Assert.Equal(OverlayConfig.MaxCssLength, web.CustomCss!.Length);
 
         // The link is a secret: it is never part of the settings file.
         var overlaysJson = System.Text.Json.JsonSerializer.Serialize(s.Overlays, SettingsSerializer.Options);

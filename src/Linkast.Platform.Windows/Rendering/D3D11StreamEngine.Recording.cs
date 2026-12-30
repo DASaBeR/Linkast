@@ -56,7 +56,7 @@ public sealed partial class D3D11StreamEngine : ILiveRecordingControl
         await _recordingGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!IsRunning || !_broadcasting || _recordingSpec is not null)
+            if (!IsRunning || _mainIsPrimary || _recordingSpec is not null)
             {
                 return false;
             }
@@ -169,7 +169,8 @@ public sealed partial class D3D11StreamEngine : ILiveRecordingControl
         {
             Directory.CreateDirectory(spec.Folder);
             var path = RecordingFiles.NewPath(spec.Folder, now, format: spec.Format);
-            if (spec.Encoder is { } encoder)
+            // Without a stream there is nothing to copy: it is encoded at the stream's settings.
+            if ((spec.Encoder ?? (outputs.Lease is null ? outputs.Encoder : null)) is { } encoder)
             {
                 return await StartEncodedAsync(outputs, MainRecording, "main", path, encoder).ConfigureAwait(false);
             }

@@ -35,7 +35,7 @@ public sealed class ObsImporterTests : IDisposable
             ] } },
             { "id": "game_capture", "name": "Game", "settings": { "capture_mode": "window", "window": "Elden Ring#3A Nightreign:ELDEN RING:nightreign.exe", "capture_cursor": false } },
             { "id": "dshow_input", "name": "Webcam", "settings": { "video_device_id": "Logitech BRIO:#3Fusb#vid_046d&pid_085e", "res_type": 1, "resolution": "1280x720" } },
-            { "id": "browser_source", "name": "Alerts", "settings": { "url": "https://reymit.ir/widget/alert?token=SECRET123", "width": 1920, "height": 1080 } },
+            { "id": "browser_source", "name": "Alerts", "settings": { "url": "https://reymit.ir/widget/alert?token=SECRET123", "width": 1920, "height": 1080, "css": ".alert { color: gold; }" } },
             { "id": "image_source", "name": "Logo", "settings": { "file": "C:/Users/me/Pictures/logo.png" } },
             { "id": "text_gdiplus_v3", "name": "Clock", "settings": { "text": "12:00" } },
             { "id": "dshow_input", "name": "Hidden cam", "settings": { "video_device_id": "Other:x" } },
@@ -86,6 +86,7 @@ public sealed class ObsImporterTests : IDisposable
         Assert.Equal(OverlayKind.Web, alerts.Kind);
         Assert.Equal("https://reymit.ir/widget/alert?token=SECRET123", alerts.Url!.Reveal());
         Assert.Equal((1920, 1080), (alerts.PageWidth, alerts.PageHeight));
+        Assert.Equal(".alert { color: gold; }", alerts.Css);
         AssertRect(new NormalizedRect(0, 0, 1, 1), alerts.Placement!.Value);
         var logo = import.Overlays[1];
         Assert.Equal("C:/Users/me/Pictures/logo.png", logo.ImagePath);

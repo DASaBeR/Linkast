@@ -10,11 +10,12 @@ namespace Linkast.Core.Settings;
 public sealed record LinkastSettings
 {
     /// <summary>
-    /// 3: layouts are scenes (game shown or not, a background, hidden overlays, muted sounds), the Be
+    /// 5: apps that got a fader by themselves are no longer saved, unless it was changed. 4: each scene has its
+    /// own game source and overlays. 3: layouts are scenes (game shown or not, a background, hidden overlays, muted sounds), the Be
     /// right back screen is a scene, and the mixer has a fader per source. 2: multiple camera layers and
     /// layouts (Phase 4). 1: single webcam (Phase 1).
     /// </summary>
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
 
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
 
@@ -129,8 +130,11 @@ public sealed record StreamSettings
 
     public int RecordingBitrateKbps { get; init; } = 12000;
 
-    /// <summary>Also records a vertical canvas (for Shorts, Reels and TikTok) whenever it streams or records.</summary>
+    /// <summary>Vertical recording (for Shorts, Reels and TikTok) is set up: its preview and its own button show.</summary>
     public bool VerticalRecordingEnabled { get; init; }
+
+    /// <summary>The vertical recording starts with every stream and recording; otherwise only with its own button.</summary>
+    public bool VerticalRecordingAutomatic { get; init; } = true;
 
     /// <summary>The vertical scene the vertical recording shows, or null for the first vertical scene.</summary>
     public Guid? VerticalRecordingSceneId { get; init; }

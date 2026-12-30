@@ -46,7 +46,7 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
     private SourceFrameCache? _frameCache;
     private MediaOutputScheduler? _scheduler;
     private UnifiedAudioMixer? _audioMixer;
-    private bool _broadcasting;
+    private bool _mainIsPrimary;
     private int _canvasWidth;
     private int _canvasHeight;
 
@@ -179,7 +179,7 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
             _layoutApplied = false;
             _contentBox = session.ContentBox is { } box ? new StrongBox<NormalizedRect>(box) : null;
             _verticalLayout = session.VerticalRecording?.Layout;
-            _broadcasting = session.Broadcast;
+            _mainIsPrimary = !session.Broadcast && session.Recording is not null;
             _recordingSpec = session.Broadcast ? session.Recording : null; // recording only: it is the main output
             _verticalSpec = session.VerticalRecording;
             _desktopWithout = session.DesktopWithout;
@@ -381,8 +381,12 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 }
             }
 
-            var primaryEncoder = session.Broadcast ? session.Encoder : (session.Recording?.Encoder ?? session.Encoder);
-            var (canvasWidth, canvasHeight) = ResolveMainCanvasSize(session, primaryEncoder);
+            // Only a vertical recording: the main canvas goes nowhere, so its output is tiny and just keeps the
+            // session's clock. The main recording can join later with an encoder of its own.
+            var discard = !session.Broadcast && session.Recording is null;
+            var primaryEncoder = discard ? session.Encoder with { Width = 320, Height = 180 }
+                : session.Broadcast ? session.Encoder : (session.Recording?.Encoder ?? session.Encoder);
+            var (canvasWidth, canvasHeight) = ResolveMainCanvasSize(session, discard ? session.Encoder : primaryEncoder);
 
             // The compositor outlives a stream; a new stream may have another size (a vertical scene, a new
             // resolution), and FFmpeg must get frames of the size it was told.
@@ -489,7 +493,7 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 0,
                 192000);
 
-            var primaryName = session.Broadcast ? "stream" : "recording";
+            var primaryName = session.Broadcast ? "stream" : discard ? "clock" : "recording";
             primaryTarget = new D3D11OutputTarget(_deviceManager, primaryName, primaryEncoder.Width, primaryEncoder.Height, videoPipe, isPrimary: true, _logger);
 
             var job = new SinglePipeFfmpegJob(
@@ -501,7 +505,8 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                 Encoder: primaryEncoder,
                 PublishUrl: session.Broadcast ? lease.PublishUrl : null,
                 TcUrl: session.Broadcast && lease.TcUrl.Length > 0 ? lease.TcUrl : null,
-                RecordingPath: recordOnlyPath);
+                RecordingPath: recordOnlyPath,
+                Discard: discard);
 
             var args = FfmpegArgumentBuilder.BuildSinglePipe(job);
             DiagnosticLine?.Invoke(this, _redactor.Redact("ffmpeg: " + string.Join(' ', args)));
@@ -647,7 +652,7 @@ public sealed partial class D3D11StreamEngine : IStreamEngine, ILiveSceneControl
                     string.Create(CultureInfo.InvariantCulture, $"{k} {(_liveGains.TryGetValue(k, out var g) ? g : _liveAudio[k].Gain) * 100:0}%"))), _noiseRemoval.ToString());
             }
 
-            outputs = new LiveOutputs(scheduler, mixer, buffered, primaryEncoder, canvasWidth > canvasHeight, ct);
+            outputs = new LiveOutputs(scheduler, mixer, buffered, discard ? session.Encoder : primaryEncoder, canvasWidth > canvasHeight, ct);
             var attached = outputs;
             scheduler.OutputDetached += (_, e) =>
             {

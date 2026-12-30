@@ -29,6 +29,11 @@ public sealed record OverlayConfig
 
     public int PageHeight { get; init; } = 1080;
 
+    /// <summary>Styles added to a web overlay's page, like Custom CSS in an OBS browser source.</summary>
+    public string? CustomCss { get; init; }
+
+    public const int MaxCssLength = 50_000;
+
     public OverlayPosition Position { get; init; } = OverlayPosition.FullScreen;
 
     /// <summary>Width as a fraction of the stream's width (0.05–1). Ignored for full screen and custom.</summary>
@@ -95,6 +100,7 @@ public sealed record OverlaySettings
                 Kind = Enum.IsDefined(o.Kind) ? o.Kind : OverlayKind.Image,
                 PageWidth = Math.Clamp(o.PageWidth, 100, 3840),
                 PageHeight = Math.Clamp(o.PageHeight, 100, 3840),
+                CustomCss = string.IsNullOrWhiteSpace(o.CustomCss) ? null : o.CustomCss[..Math.Min(o.CustomCss.Length, OverlayConfig.MaxCssLength)],
                 Position = position == OverlayPosition.Custom && custom is null ? OverlayPosition.FullScreen : position,
                 Size = double.IsFinite(o.Size) ? Math.Clamp(o.Size, 0.05, 1) : 0.25,
                 CustomPlacement = custom,

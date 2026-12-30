@@ -37,13 +37,13 @@ It is made for streamers who find OBS Studio too complicated: fewer settings, cl
 - **Scenes that switch instantly while live:** Starting soon, Gaming, Just chatting, Be right back and Ending are ready to use, and you can add your own. Each scene has its own game or screen, cameras, overlays, background (a branded card, a picture or a looping video) and sounds.
 - **Starting soon and Ending automation:** Go live can start on your Starting soon scene, and End stream can show a goodbye scene first and then end by itself.
 - **Game capture, window capture and screen capture** with Windows Graphics Capture or Desktop Duplication, and a warning with a one-click fix when a game would capture as black.
-- **Record to your PC** alone or while streaming — with a single encode for both, at a different recording quality, or simultaneously to a second vertical (9:16) file for Shorts, Reels and TikTok. Start and stop it as often as you like without touching the stream; every start makes a new file. Recordings are MP4 files that open in video editors and survive a crash, or MKV if you prefer.
+- **Record to your PC** alone or while streaming — with a single encode for both, at a different recording quality, or simultaneously to a second vertical (9:16) file for Shorts, Reels and TikTok. Start and stop it as often as you like without touching the stream; every start makes a new file. The vertical file has a **Record vertical** button of its own, with or without a stream. Recordings are MP4 files that open in video editors and survive a crash, or MKV if you prefer.
 - **Find the best settings:** Linkast tests your encoders and your upload speed, then suggests resolution, frame rate and bitrate.
 - **Import from OBS Studio:** your server and key, quality, capture, cameras, alerts, pictures, audio, recordings and network adapter, item by item.
 
 ### Alerts, overlays and audio
 
-- **Stream alerts and overlays** from Streamlabs, StreamElements, Reymit or any alert service: paste the same link you would give OBS as a Browser Source. Add your logo or any picture. Move, resize and trim them live.
+- **Stream alerts and overlays** from Streamlabs, StreamElements, Reymit or any alert service: paste the same link you would give OBS as a Browser Source. Add your logo or any picture. Move, resize and trim them live, and restyle them with your own CSS.
 - **Audio mixer** like OBS: a fader, mute and level meter for desktop audio, your microphone, the game on its own, apps on their own (Spotify, a browser, Discord), every alert and every scene video, with **Test sound** for alerts. A limiter keeps a loud mix from clipping.
 - **Microphone noise removal**, boost (up to +30 dB) and mute that work while live, without restarting the stream.
 - **Global hotkeys** that work in fullscreen games: go live, mute, cameras, Be right back, record and switch scenes with Ctrl+Alt+1 to 9.
@@ -122,7 +122,7 @@ Yes. Linkast is free and open source under the GPL, with no paid tier, account o
 Yes. Twitch, YouTube, Kick and Facebook are built in; pick one and paste your stream key. Any other RTMP or RTMPS server works too, including restream services that send your stream to several platforms at once.
 
 **Does Linkast work with Streamlabs and StreamElements alerts?**
-Yes. Paste the same alert box or overlay link you would add to OBS as a Browser Source. Each alert gets its own volume fader and a test-sound button.
+Yes. Paste the same alert box or overlay link you would add to OBS as a Browser Source. Each alert gets its own volume fader and a test-sound button, and takes the same *Custom CSS* you would use in OBS.
 
 **Can I blur my webcam background without a green screen?**
 Yes. Webcam Studio blurs, removes or replaces your background with a local AI model on your PC. Nothing is uploaded.

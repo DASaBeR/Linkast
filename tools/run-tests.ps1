@@ -60,7 +60,8 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 $filter = if ($UnitOnly) { "FullyQualifiedName!~Linkast.IntegrationTests" } else { "FullyQualifiedName~Linkast" }
 Write-Host "Running tests..."
 $wall = [Diagnostics.Stopwatch]::StartNew()
-dotnet test Linkast.slnx -c $Configuration --no-build --nologo --filter $filter `
+# -m:1: one project after another, because several tests measure timing and would disturb each other
+dotnet test Linkast.slnx -c $Configuration --no-build -m:1 --nologo --filter $filter `
     --logger "trx;LogFilePrefix=run" --results-directory $rawDir
 $testExit = $LASTEXITCODE
 $wall.Stop()

@@ -280,6 +280,37 @@ public sealed class DestinationMemoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Apps_open_at_the_start_get_no_fader_and_untouched_automatic_ones_are_not_saved()
+    {
+        var (vm1, settingsStore, _) = CreateApp();
+        await vm1.InitializeAsync();
+        settingsStore.Save(vm1.CurrentSettings() with { Stream = vm1.CurrentSettings().Stream with { AddAppFadersAutomatically = true } });
+
+        var (vm2, _, _) = CreateApp();
+        await vm2.InitializeAsync();
+        Assert.True(vm2.AddAppFadersAutomatically);
+        var discord = new AppAudioChoice("Discord.exe", "Discord", PlayingNow: true);
+        var spotify = new AppAudioChoice("Spotify.exe", "Spotify", PlayingNow: true);
+        var vlc = new AppAudioChoice("vlc.exe", "VLC", PlayingNow: true);
+
+        vm2.AddNewApps([discord]); // the first look after the start
+        Assert.Empty(vm2.AppAudioSources);
+
+        vm2.AddNewApps([discord, spotify, vlc]);
+        Assert.Equal(["Spotify.exe", "vlc.exe"], vm2.AppAudioSources.Select(a => a.Program));
+
+        vm2.Mixer.Get(AudioChannels.ForApp("vlc.exe"))!.Volume = 40;
+        Assert.Equal("vlc.exe", Assert.Single(vm2.CurrentSettings().Stream.AppAudio).Program);
+
+        // Switched on by hand: what plays now is added too.
+        vm2.AddAppFadersAutomatically = false;
+        vm2.AddAppFadersAutomatically = true;
+        vm2.AddNewApps([discord]);
+        Assert.Contains(vm2.AppAudioSources, a => a.Program == "Discord.exe");
+        vm2.AddAppFadersAutomatically = false; // stops its timer
+    }
+
+    [Fact]
     public async Task Apps_on_their_own_fader_and_the_microphone_boost_are_remembered()
     {
         var (vm1, settingsStore, _) = CreateApp();

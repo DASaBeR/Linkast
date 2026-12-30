@@ -373,6 +373,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 ImagePath = o.ImagePath,
                 PageWidth = o.Kind == OverlayKind.Web ? o.PageWidth : 1920,
                 PageHeight = o.Kind == OverlayKind.Web ? o.PageHeight : 1080,
+                CustomCss = o.Css,
                 Position = position,
                 Size = size,
                 CustomPlacement = o.Placement,
@@ -1168,7 +1169,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsActive), nameof(CanEditSettings), nameof(StatusText), nameof(IsBroadcasting), nameof(IsRecording), nameof(IsRecordingOnly), nameof(RecordButtonText), nameof(PillText), nameof(StatusTitleText))]
-    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand), nameof(EndStreamCommand), nameof(InstallUpdateCommand), nameof(ToggleRecordingCommand), nameof(FindBestSettingsCommand), nameof(ApplyRecommendationCommand))]
+    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand), nameof(EndStreamCommand), nameof(InstallUpdateCommand), nameof(ToggleRecordingCommand), nameof(ToggleVerticalRecordingCommand), nameof(FindBestSettingsCommand), nameof(ApplyRecommendationCommand))]
     public partial StreamState State { get; set; } = StreamState.Idle;
 
     /// <summary>The running session goes to a platform (not only to a file).</summary>
@@ -1182,7 +1183,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public bool IsRecordingOnly => IsActive && _recordOnly;
 
-    public string RecordButtonText => IsRecordingOnly || IsMainRecording ? "Stop recording" : "Record";
+    public string RecordButtonText => IsMainRecording ? "Stop recording" : "Record";
 
     private bool _recordOnly;
     private bool _mainRecording;
@@ -1477,7 +1478,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         nameof(SelectedDestinationKind), nameof(SelectedPlatform), nameof(ServerUrl), nameof(SelectedNetwork), nameof(SelectedTheme),
         nameof(SelectedProxyKind), nameof(ProxyHost), nameof(ProxyPortText), nameof(ProxyUsername),
         nameof(RecordingFolder), nameof(RecordWhenLive), nameof(SelectedRecordingQuality), nameof(RecordingBitrateKbps), nameof(SelectedRecordingFormat), nameof(AddAppFadersAutomatically),
-        nameof(VerticalRecordingEnabled), nameof(SelectedVerticalScene), nameof(SelectedVerticalSize), nameof(VerticalRecordingBitrateKbps),
+        nameof(VerticalRecordingEnabled), nameof(VerticalRecordingAutomatic), nameof(SelectedVerticalScene), nameof(SelectedVerticalSize), nameof(VerticalRecordingBitrateKbps),
     ];
 
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
@@ -1548,10 +1549,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         if (e.PropertyName is nameof(SelectedResolution) or nameof(RecordWhenLive) or nameof(SelectedRecordingQuality)
-            or nameof(RecordingBitrateKbps) or nameof(VerticalRecordingEnabled) or nameof(SelectedVerticalScene)
+            or nameof(RecordingBitrateKbps) or nameof(VerticalRecordingEnabled) or nameof(VerticalRecordingAutomatic) or nameof(SelectedVerticalScene)
             or nameof(SelectedVerticalSize) or nameof(VerticalRecordingBitrateKbps) or nameof(VideoBitrateKbps) or nameof(AudioBitrateKbps))
         {
             OnPropertyChanged(nameof(RecordingSizeText));
+            OnPropertyChanged(nameof(VerticalRecordingSizeText));
             NotifyRecordingSummaryChanged();
             RefreshVerticalPreviewState();
             if (IsPreviewVisible && e.PropertyName is nameof(VerticalRecordingEnabled) or nameof(SelectedVerticalScene))
@@ -1628,19 +1630,22 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void OnRecordingFailed(RecordingFailedEventArgs e)
     {
         var label = string.Equals(e.OutputName, "vertical", StringComparison.Ordinal) ? "Vertical recording" : "Recording";
-        var again = string.Equals(e.OutputName, "vertical", StringComparison.Ordinal) ? "Turn vertical recording off and on to try again." : "Press Record to try again.";
-        var msg = $"{label} stopped: {e.Error.UserMessage} The stream continues. {again}";
+        var again = string.Equals(e.OutputName, "vertical", StringComparison.Ordinal) ? "Press Record vertical to try again." : "Press Record to try again.";
+        var msg = $"{label} stopped: {e.Error.UserMessage}{(_recordOnly ? string.Empty : " The stream continues.")} {again}";
         AppendLog(msg);
         WarningText = msg;
         if (string.Equals(e.OutputName, "vertical", StringComparison.Ordinal))
         {
             _liveVerticalSceneId = null;
+            _verticalWanted = _verticalByHand = false;
             NotifyRecordingStateChanged();
         }
         else if (string.Equals(e.OutputName, "recording", StringComparison.Ordinal))
         {
             SetMainRecording(false);
         }
+
+        _ = EndIfNothingRecordsAsync();
     }
 
     private void ScheduleSave()
@@ -1689,7 +1694,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 MicrophoneNoiseSuppression = MicrophoneNoiseSuppression,
                 MicrophoneNoiseRemoval = MicrophoneNoiseRemoval,
                 MicrophoneBoostDb = MicrophoneBoostDb,
-                AppAudio = AppAudioSources.Count == 0 ? [] : [.. AppAudioSources],
+                AppAudio = AppAudioToSave(),
                 EncoderId = SelectedEncoder?.Id ?? _loaded.Stream.EncoderId,
                 Width = SelectedResolution.Width,
                 Height = SelectedResolution.Height,
@@ -1717,6 +1722,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 RecordingHeight = SelectedRecordingQuality.IsCustom ? SelectedRecordingQuality.Height : _loaded.Stream.RecordingHeight,
                 RecordingBitrateKbps = RecordingBitrateKbps,
                 VerticalRecordingEnabled = VerticalRecordingEnabled,
+                VerticalRecordingAutomatic = VerticalRecordingAutomatic,
                 VerticalRecordingSceneId = SelectedVerticalScene?.Id ?? _pendingVerticalSceneId,
                 VerticalRecordingWidth = SelectedVerticalSize.Width,
                 VerticalRecordingHeight = SelectedVerticalSize.Height,
@@ -1798,6 +1804,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         SelectedRecordingQuality = RecordingQualityOption.For(s.RecordingQuality, s.RecordingWidth, s.RecordingHeight);
         RecordingBitrateKbps = s.RecordingBitrateKbps;
         VerticalRecordingEnabled = s.VerticalRecordingEnabled;
+        VerticalRecordingAutomatic = s.VerticalRecordingAutomatic;
         _pendingVerticalSceneId = s.VerticalRecordingSceneId;
         SelectedVerticalSize = VerticalResolutionOption.For(s.VerticalRecordingWidth, s.VerticalRecordingHeight);
         VerticalRecordingBitrateKbps = s.VerticalRecordingBitrateKbps;
@@ -1887,6 +1894,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             foreach (var web in webs)
             {
                 var renderer = await _webOverlays.EnsureAsync(web.LayerId, web.Url!, web.PageWidth, web.PageHeight);
+                renderer?.SetCss(web.CustomCss);
                 web.Problem = _webOverlays.ProblemOf(web.LayerId);
                 if (renderer is not null && (IsStreamPageVisible || IsPreviewVisible))
                 {
@@ -2212,6 +2220,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand(CanExecute = nameof(CanStart))]
     private async Task StartAsync()
     {
+        var (main, vertical) = (false, false);
         if (IsRecordingOnly)
         {
             // The recording goes on with the stream, in a new file: the stream needs another encoder. Not
@@ -2222,15 +2231,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 return;
             }
 
-            _carryRecording = true;
+            (main, vertical) = (_mainRecording, IsVerticalRecordingLive);
             AppendLog("Going live; the recording goes on in a new file.");
             await StopAsync();
         }
 
-        await StartSessionAsync(recordOnly: false);
+        await StartSessionAsync(recordOnly: false, mainByHand: main, verticalByHand: vertical);
     }
 
-    private async Task StartSessionAsync(bool recordOnly)
+    /// <summary>Goes live, or only records. What was started with its own button is recorded besides what the settings ask for.</summary>
+    /// <param name="vertical">Whether the vertical file is written, or null for what the settings and the button say.</param>
+    private async Task StartSessionAsync(bool recordOnly, bool mainByHand = false, bool verticalByHand = false, bool? vertical = null)
     {
         if (_engine is null || SelectedEncoder is null)
         {
@@ -2240,8 +2251,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         LastError = null;
         WarningText = null;
         StopEnding();
-        var carried = _carryRecording;
-        _carryRecording = false;
         if (!recordOnly)
         {
             SwitchToStartScene();
@@ -2249,7 +2258,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         // The web overlays' pages run before the stream, so their sound can be captured from their browsers.
         await EnsureWebOverlaysAsync();
-        var session = BuildSession(recordOnly, carried, out var error);
+        var session = BuildSession(
+            recordOnly,
+            mainByHand || (!recordOnly && RecordWhenLive),
+            vertical ?? (verticalByHand || (VerticalRecordingEnabled && VerticalRecordingAutomatic)),
+            out var error);
         if (session is null)
         {
             LastError = error;
@@ -2269,16 +2282,18 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _sentDesktopWithout = session.DesktopWithout;
         _liveVerticalSize = session.VerticalRecording is { } v ? (v.Encoder.Width, v.Encoder.Height) : default;
         _mainRecording = false;
-        var byHand = recordOnly || carried;
+        _mainOwnsSession = recordOnly && session.Recording is not null;
+        _verticalWanted = session.VerticalRecording is not null;
         SetMainRecording(session.Recording is not null);
-        _recordingByHand = byHand;
+        _recordingByHand = mainByHand;
+        _verticalByHand = verticalByHand;
         try
         {
             await _engine.StartAsync(session);
             if (recordOnly)
             {
-                var recEnc = session.Recording!.Encoder ?? session.Encoder;
-                AppendLog($"Recording to {session.Recording.Folder} with {SelectedEncoder.DisplayName}, {recEnc.Width}x{recEnc.Height}@{SelectedFrameRate}, {recEnc.VideoKbps} kbps");
+                var recEnc = session.Recording is { } rec ? rec.Encoder ?? session.Encoder : session.VerticalRecording!.Encoder;
+                AppendLog($"Recording to {RecordingFolder} with {SelectedEncoder.DisplayName}, {recEnc.Width}x{recEnc.Height}@{SelectedFrameRate}, {recEnc.VideoKbps} kbps");
                 return;
             }
 
@@ -2352,7 +2367,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private Guid? _builtVerticalSceneId;
 
-    private StreamSession? BuildSession(bool recordOnly, bool carryRecording, out StreamError? error)
+    private StreamSession? BuildSession(bool recordOnly, bool recordMain, bool recordVertical, out StreamError? error)
     {
         error = null;
         _builtVerticalSceneId = null;
@@ -2369,7 +2384,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         // The stream takes the starting scene's shape.
         var streamOrientation = starting.Orientation;
         var preset = string.IsNullOrWhiteSpace(EncoderPreset) ? null : EncoderPreset.Trim();
-        var verticalSpec = BuildVerticalRecording(streamOrientation, preset, out var verticalScene);
+        SceneLayout? verticalScene = null;
+        var verticalSpec = recordVertical ? BuildVerticalRecording(streamOrientation, preset, out verticalScene) : null;
         _builtVerticalSceneId = verticalScene?.Id;
 
         var captures = BuildCaptures(starting, verticalScene?.Id);
@@ -2454,7 +2470,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             CanvasWidth = canvasWidth,
             CanvasHeight = canvasHeight,
             ContentBox = _sentContentBox,
-            Recording = recordOnly || carryRecording || RecordWhenLive ? recordingSpec : null,
+            Recording = recordMain ? recordingSpec : null,
             DesktopWithout = DesktopWithoutPrograms(),
             VerticalRecording = verticalSpec,
         };
@@ -2496,6 +2512,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             FpsText = UploadText = EncoderText = "–";
             WarningText = null;
             _liveVerticalSceneId = null;
+            _verticalWanted = _verticalByHand = false;
             SetMainRecording(false);
             UpdateCaptureBlack(false);
             StopEnding();

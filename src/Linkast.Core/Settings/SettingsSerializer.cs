@@ -61,6 +61,13 @@ public static class SettingsSerializer
                 settings = MigrateToSceneSources(settings);
                 migrated = true;
             }
+
+            if (version < 5)
+            {
+                settings = MigrateAutomaticApps(settings);
+                migrated = true;
+            }
+
             var outcome = version > LinkastSettings.CurrentSchemaVersion ? SettingsLoadOutcome.NewerVersion
                 : migrated ? SettingsLoadOutcome.Migrated
                 : SettingsLoadOutcome.Loaded;
@@ -239,6 +246,40 @@ public static class SettingsSerializer
             },
         };
     }
+
+    /// <summary>
+    /// Until version 5, apps that got a fader by themselves were saved like those added by hand, so the list
+    /// filled up. With that switch on, the untouched ones go back to Desktop audio, where they are still heard.
+    /// </summary>
+    internal static LinkastSettings MigrateAutomaticApps(LinkastSettings s)
+    {
+        var stream = s.Stream ?? new StreamSettings();
+        var layouts = (s.Webcam?.Layouts ?? []).Where(l => l is not null).ToList();
+        var volumes = stream.ChannelVolumes ?? StreamSettings.NoVolumes;
+        var muted = stream.MutedChannels ?? [];
+        if (!stream.AddAppFadersAutomatically || !stream.SystemAudioEnabled || IsMuted(AudioChannels.System, muted, layouts))
+        {
+            return s;
+        }
+
+        return s with
+        {
+            Stream = stream with
+            {
+                AppAudio = [.. (stream.AppAudio ?? []).Where(a => a?.Program is not null && IsFaderChanged(AudioChannels.ForApp(a.Program), volumes, muted, layouts))],
+            },
+        };
+    }
+
+    /// <summary>Whether a fader was moved, muted, or muted in a scene.</summary>
+    public static bool IsFaderChanged(string channel, IReadOnlyDictionary<string, double> volumes, IEnumerable<string> muted, IEnumerable<SceneLayout> scenes)
+    {
+        ArgumentNullException.ThrowIfNull(volumes);
+        return (volumes.TryGetValue(channel, out var volume) && volume != 100) || IsMuted(channel, muted, scenes);
+    }
+
+    private static bool IsMuted(string channel, IEnumerable<string> muted, IEnumerable<SceneLayout> scenes) =>
+        muted.Contains(channel, StringComparer.Ordinal) || scenes.Any(l => (l.MutedChannels ?? []).Contains(channel, StringComparer.Ordinal));
 
     /// <summary>Clamps every value into its valid range and drops broken entries.</summary>
     public static LinkastSettings Sanitize(LinkastSettings s)

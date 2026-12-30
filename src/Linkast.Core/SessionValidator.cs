@@ -129,7 +129,7 @@ public static partial class SessionValidator
 
     private static void ValidateRecording(StreamSession s, List<StreamError> errors)
     {
-        if (s.Recording is null && !s.Broadcast)
+        if (s.Recording is null && s.VerticalRecording is null && !s.Broadcast)
         {
             errors.Add(Config("recording.none", "Nothing to do: the session neither streams nor records."));
         }

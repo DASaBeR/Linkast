@@ -24,7 +24,7 @@ public class SettingsSerializerTests
                 ],
             },
         };
-        var json = SettingsSerializer.Serialize(old).Replace("\"schemaVersion\": 4", "\"schemaVersion\": 3", StringComparison.Ordinal);
+        var json = SettingsSerializer.Serialize(old).Replace("\"schemaVersion\": 5", "\"schemaVersion\": 3", StringComparison.Ordinal);
 
         var (back, outcome) = SettingsSerializer.Deserialize(json);
 
@@ -95,7 +95,7 @@ public class SettingsSerializerTests
         var (back, outcome) = SettingsSerializer.Deserialize(json);
 
         Assert.Equal(SettingsLoadOutcome.Loaded, outcome);
-        Assert.Contains("\"schemaVersion\": 4", json, StringComparison.Ordinal);
+        Assert.Contains("\"schemaVersion\": 5", json, StringComparison.Ordinal);
         Assert.Contains("\"shape\": \"Circle\"", json, StringComparison.Ordinal); // enums as names
         Assert.Equal("Window", back.Stream.SourceKind);
         Assert.False(back.Stream.ShowVerticalPreview);
@@ -370,6 +370,31 @@ public class SettingsSerializerTests
             s.Stream.AppAudio);
     }
 
+    [Theory]
+    [InlineData(4, true, true, "Low.exe Muted.exe SceneMuted.exe")]              // Plain.exe goes back to Desktop audio
+    [InlineData(4, false, true, "Plain.exe Low.exe Muted.exe SceneMuted.exe")]   // all were added by hand
+    [InlineData(4, true, false, "Plain.exe Low.exe Muted.exe SceneMuted.exe")]   // no Desktop audio: Plain.exe would fall silent
+    [InlineData(5, true, true, "Plain.exe Low.exe Muted.exe SceneMuted.exe")]
+    public void Apps_added_by_themselves_before_version_5_are_dropped_unless_their_fader_was_changed(int version, bool automatic, bool desktop, string kept)
+    {
+        var json = SettingsSerializer.Serialize(new LinkastSettings
+        {
+            Stream = new StreamSettings
+            {
+                AddAppFadersAutomatically = automatic,
+                SystemAudioEnabled = desktop,
+                AppAudio = [new("Plain.exe", "Plain"), new("Low.exe", "Low"), new("Muted.exe", "Muted"), new("SceneMuted.exe", "Scene")],
+                ChannelVolumes = new Dictionary<string, double> { [AudioChannels.ForApp("Plain.exe")] = 100, [AudioChannels.ForApp("Low.exe")] = 30 },
+                MutedChannels = [AudioChannels.ForApp("Muted.exe")],
+            },
+            Webcam = new WebcamSettings { Layouts = [new SceneLayout { Name = "Break", MutedChannels = [AudioChannels.ForApp("SceneMuted.exe")] }] },
+        }).Replace("\"schemaVersion\": 5", $"\"schemaVersion\": {version}", StringComparison.Ordinal);
+
+        var (s, _) = SettingsSerializer.Deserialize(json);
+
+        Assert.Equal(kept, string.Join(' ', s.Stream.AppAudio.Select(a => a.Program)));
+    }
+
     [Fact]
     public void Apps_on_their_own_fader_round_trip_and_default_to_none()
     {
@@ -430,7 +455,7 @@ public class SettingsSerializerTests
              "stream":{"platform":"YouTube","serverUrl":"rtmps://a.rtmps.youtube.com/live2","destinationKind":"Direct"}}
             """;
         var (s, outcome) = SettingsSerializer.Deserialize(json);
-        Assert.Equal(SettingsLoadOutcome.Loaded, outcome);
+        Assert.Equal(SettingsLoadOutcome.Migrated, outcome);
         Assert.NotNull(s.Stream.Destinations);
         Assert.Empty(s.Stream.Destinations);
         Assert.Equal(StreamPlatform.YouTube, s.Stream.Platform);
@@ -496,7 +521,7 @@ public class SettingsSerializerTests
              "stream":{"recordWhenLive":true,"remuxRecordingsToMp4":true}}
             """;
         var (s, outcome) = SettingsSerializer.Deserialize(json);
-        Assert.Equal(SettingsLoadOutcome.Loaded, outcome);
+        Assert.Equal(SettingsLoadOutcome.Migrated, outcome);
         Assert.Equal(RecordingQuality.SameAsStream, s.Stream.RecordingQuality);
         Assert.Equal(1920, s.Stream.RecordingWidth);
         Assert.Equal(1080, s.Stream.RecordingHeight);
@@ -523,7 +548,7 @@ public class SettingsSerializerTests
                "verticalRecordingBitrateKbps":10}}
             """;
         var (s, outcome) = SettingsSerializer.Deserialize(json);
-        Assert.Equal(SettingsLoadOutcome.Loaded, outcome);
+        Assert.Equal(SettingsLoadOutcome.Migrated, outcome);
         Assert.Equal(RecordingQuality.SameAsStream, s.Stream.RecordingQuality);
         Assert.Equal(1920, s.Stream.RecordingWidth);
         Assert.Equal(SessionValidator.MinHeight, s.Stream.RecordingHeight);

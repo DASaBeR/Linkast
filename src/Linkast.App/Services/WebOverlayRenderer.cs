@@ -42,12 +42,15 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
     private readonly GraphicsCaptureSession _session;
     private readonly Lock _gate = new();
     private readonly long _minFrameTicks = Stopwatch.Frequency / MaxFramesPerSecond;
+    private readonly Timer _late;
     private ID3D11Texture2D? _staging;
+    private bool _stagingIsNewer;
     private byte[] _latest;
     private byte[] _work;
     private bool _hasFrame;
     private long _lastFrame;
     private bool _disposed;
+    private string _css = string.Empty;
 
     private WebOverlayRenderer(CoreWebView2CompositionController controller, ID3D11Device device, Direct3D11CaptureFramePool pool,
         GraphicsCaptureSession session, int width, int height)
@@ -61,6 +64,7 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
         Height = height;
         _latest = new byte[width * height * 4];
         _work = new byte[width * height * 4];
+        _late = new Timer(_ => TakeLateFrame());
         _pool.FrameArrived += OnFrameArrived;
     }
 
@@ -139,8 +143,12 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
         var session = pool.CreateCaptureSession(item);
         var renderer = new WebOverlayRenderer(controller, device, pool, session, width, height);
 
+        controller.CoreWebView2.DOMContentLoaded += (_, _) => _ = renderer.ApplyCssAsync();
         controller.CoreWebView2.NavigationCompleted += (_, e) =>
+        {
             renderer.Problem = e.IsSuccess ? null : $"The page did not load ({e.WebErrorStatus}). Check the link and your connection.";
+            _ = renderer.ApplyCssAsync(); // again: styles the page added while loading would win over the user's
+        };
         controller.CoreWebView2.Navigate(url);
         session.StartCapture();
         return renderer;
@@ -178,6 +186,42 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
 
     /// <summary>Loads the page again, for example after changing the alert design. UI thread only.</summary>
     public void Reload() => _controller.CoreWebView2.Reload();
+
+    /// <summary>The user's own styles for the page, applied at once and after every load. UI thread only.</summary>
+    public void SetCss(string? css)
+    {
+        css ??= string.Empty;
+        if (css != _css)
+        {
+            _css = css;
+            _ = ApplyCssAsync();
+        }
+    }
+
+    private async Task ApplyCssAsync()
+    {
+        try
+        {
+            if (!_disposed)
+            {
+                await _controller.CoreWebView2.ExecuteScriptAsync(CssScript(_css));
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or COMException)
+        {
+            // The browser process went away; the styles are applied when the page loads again.
+        }
+    }
+
+    /// <summary>Puts the styles last in the page, so they win over the page's own rules of the same strength.</summary>
+    private static string CssScript(string css) => $$"""
+        (() => {
+          const style = document.getElementById('linkast-css') ?? document.createElement('style');
+          style.id = 'linkast-css';
+          style.textContent = {{System.Text.Json.JsonSerializer.Serialize(css)}};
+          (document.body ?? document.documentElement)?.appendChild(style);
+        })();
+        """;
 
     /// <summary>
     /// Plays a short two-note chime inside the page, at about the loudness of a typical alert (−6 dBFS
@@ -229,6 +273,7 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
         }
 
         _pool.FrameArrived -= OnFrameArrived;
+        _late.Dispose();
         _session.Dispose();
         _pool.Dispose();
         _controller.Close();
@@ -245,13 +290,11 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args)
     {
         using var frame = sender.TryGetNextFrame();
-        var now = Stopwatch.GetTimestamp();
-        if (frame is null || now - Volatile.Read(ref _lastFrame) < _minFrameTicks)
+        if (frame is null)
         {
             return;
         }
 
-        Volatile.Write(ref _lastFrame, now);
         using var texture = TextureOf(frame.Surface);
         lock (_gate)
         {
@@ -260,19 +303,41 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
                 return;
             }
 
-            ReadBack(texture);
-        }
-
-        // Swap so readers always get a complete frame.
-        lock (_gate)
-        {
-            (_latest, _work) = (_work, _latest);
-            _hasFrame = true;
+            CopyToStaging(texture);
+            var wait = _minFrameTicks - (Stopwatch.GetTimestamp() - _lastFrame);
+            if (wait <= 0)
+            {
+                ReadBack();
+            }
+            else
+            {
+                // Too soon after the last one, but a page that now stands still sends no other: read it a little later.
+                _late.Change((wait * 1000 / Stopwatch.Frequency) + 1, Timeout.Infinite);
+            }
         }
     }
 
-    /// <summary>GPU texture → <see cref="_work"/>, converted from premultiplied to straight alpha.</summary>
-    private void ReadBack(ID3D11Texture2D texture)
+    private void TakeLateFrame()
+    {
+        lock (_gate)
+        {
+            if (_disposed || !_stagingIsNewer)
+            {
+                return;
+            }
+
+            try
+            {
+                ReadBack();
+            }
+            catch (SharpGen.Runtime.SharpGenException)
+            {
+                // The graphics card was reset: on a timer this would close the app. The last picture stays.
+            }
+        }
+    }
+
+    private void CopyToStaging(ID3D11Texture2D texture)
     {
         if (_staging is null)
         {
@@ -285,11 +350,19 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
         }
 
         _context.CopyResource(_staging, texture);
-        var map = _context.Map(_staging, 0, MapMode.Read);
+        _stagingIsNewer = true;
+    }
+
+    /// <summary>The copied picture becomes the latest one, converted from premultiplied to straight alpha.</summary>
+    private void ReadBack()
+    {
+        _lastFrame = Stopwatch.GetTimestamp();
+        _stagingIsNewer = false;
+        var map = _context.Map(_staging!, 0, MapMode.Read);
         try
         {
-            var w = Math.Min(Width, (int)texture.Description.Width);
-            var h = Math.Min(Height, (int)texture.Description.Height);
+            var w = Math.Min(Width, (int)_staging!.Description.Width);
+            var h = Math.Min(Height, (int)_staging.Description.Height);
             var row = w * 4;
             for (var y = 0; y < h; y++)
             {
@@ -298,10 +371,12 @@ public sealed class WebOverlayRenderer : IAsyncDisposable
         }
         finally
         {
-            _context.Unmap(_staging, 0);
+            _context.Unmap(_staging!, 0);
         }
 
         Unpremultiply(_work);
+        (_latest, _work) = (_work, _latest);
+        _hasFrame = true;
     }
 
     private static void Unpremultiply(Span<byte> bgra)

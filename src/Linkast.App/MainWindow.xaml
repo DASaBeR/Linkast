@@ -896,9 +896,9 @@
                                                               DropDownOpened="OnAppAudioDropDownOpened" AutomationProperties.Name="App to add"
                                                               ToolTip="Programs playing sound now come first. Start the program (and play something) if it isn't listed." />
                                                 </DockPanel>
-                                                <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Give every app that plays sound its own fader" Margin="0,10,0,0" HorizontalAlignment="Left"
+                                                <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Give an app its own fader when it starts playing sound" Margin="0,10,0,0" HorizontalAlignment="Left"
                                                           IsChecked="{Binding AddAppFadersAutomatically}" IsEnabled="{Binding CanCaptureAppAudio}"
-                                                          ToolTip="Adds a fader by itself when an app starts playing sound (up to 8). One you remove stays away until Linkast restarts." />
+                                                          ToolTip="Adds up to 8 apps by itself while Linkast is open. Apps already open when Linkast starts aren't added: use Add app for those. A fader you don't change is gone at the next start." />
                                                 <TextBlock Style="{StaticResource Linkast.Text.Hint}" Margin="0,6,0,0" TextWrapping="Wrap"
                                                            Visibility="{Binding CanCaptureAppAudio, Converter={x:Static vm:Converters.InverseBoolToVisibility}}"
                                                            Text="Taking one app's sound needs Windows 10 version 2004 or later." />
@@ -1082,6 +1082,15 @@
                                                                                          ToolTip="Height the page is drawn at, like Height in an OBS browser source (100 to 3840)." />
                                                                             </StackPanel>
                                                                         </Grid>
+                                                                        <Expander Header="Custom CSS" Margin="0,12,0,0" Visibility="{Binding IsWeb, Converter={StaticResource BoolToVis}}">
+                                                                            <StackPanel Margin="0,8,0,0">
+                                                                                <TextBox Text="{Binding CustomCss, UpdateSourceTrigger=PropertyChanged, Delay=300}" AcceptsReturn="True" AcceptsTab="False" TextWrapping="Wrap"
+                                                                                         Height="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxLength="50000"
+                                                                                         FontFamily="{DynamicResource Linkast.Font.Mono}" FontSize="12" AutomationProperties.Name="Custom CSS" />
+                                                                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" TextWrapping="Wrap"
+                                                                                           Text="Changes the look of this page: colors, fonts, sizes. Works like Custom CSS in an OBS browser source, and shows about a second after you type, also while live." />
+                                                                            </StackPanel>
+                                                                        </Expander>
                                                                         <TextBlock Style="{StaticResource Linkast.Text.Hint}" Margin="0,8,0,0" TextWrapping="Wrap"
                                                                                    Text="{Binding PlacementSummary, StringFormat=On stream: {0}}" />
                                                                     </StackPanel>
@@ -1514,10 +1523,21 @@
                                         <Border Style="{StaticResource TabSection}">
                                             <StackPanel>
                                                 <TextBlock Text="Vertical recording" Style="{StaticResource Linkast.Card.Title}" />
-                                                <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Also record vertical (Shorts, Reels, TikTok)"
+                                                <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Vertical recording (Shorts, Reels, TikTok)"
                                                           IsChecked="{Binding VerticalRecordingEnabled}" HorizontalAlignment="Left"
-                                                          ToolTip="Records a vertical 9:16 file from a vertical scene next to your landscape stream or recording. Can be switched on and off while live." />
+                                                          ToolTip="Sets up a second, vertical 9:16 file from a vertical scene, next to your landscape stream or recording" />
                                                 <StackPanel Visibility="{Binding VerticalRecordingEnabled, Converter={StaticResource BoolToVis}}" Margin="0,10,0,0">
+                                                    <DockPanel Margin="0,0,0,14" Visibility="{Binding HasVerticalScene, Converter={StaticResource BoolToVis}}">
+                                                        <Button DockPanel.Dock="Left" Style="{StaticResource Linkast.Button.Secondary}" Command="{Binding ToggleVerticalRecordingCommand}" MinWidth="150" Margin="0,0,14,0"
+                                                                ToolTip="Starts or stops the vertical file by itself, with or without a stream. Each start makes a new file."
+                                                                AutomationProperties.Name="{Binding VerticalRecordButtonText}">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Style="{StaticResource Linkast.Text.Glyph}" Text="&#xE7C8;" FontSize="13" Margin="0,0,8,0" Foreground="{DynamicResource Linkast.Error}" />
+                                                                <TextBlock Text="{Binding VerticalRecordButtonText}" />
+                                                            </StackPanel>
+                                                        </Button>
+                                                        <TextBlock Text="{Binding VerticalRecordingStatusText}" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                                    </DockPanel>
                                                     <Grid Visibility="{Binding HasVerticalScene, Converter={StaticResource BoolToVis}}">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="2*" />
@@ -1543,6 +1563,11 @@
                                                         <Button Style="{StaticResource Linkast.Button.Secondary}" Content="Add a vertical scene" HorizontalAlignment="Left"
                                                                 Command="{Binding AddVerticalSceneCommand}" />
                                                     </StackPanel>
+                                                    <TextBlock Style="{StaticResource Linkast.Text.Hint}" Text="{Binding VerticalRecordingSizeText}" TextWrapping="Wrap"
+                                                               Visibility="{Binding HasVerticalScene, Converter={StaticResource BoolToVis}}" />
+                                                    <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Also start it when I record or go live" Margin="0,10,0,0"
+                                                              IsChecked="{Binding VerticalRecordingAutomatic}" HorizontalAlignment="Left"
+                                                              ToolTip="Off: the vertical file is only written when you press Record vertical." />
                                                     <CheckBox Style="{StaticResource Linkast.ToggleSwitch}" Content="Show vertical preview" Margin="0,10,0,0"
                                                               IsChecked="{Binding VerticalPreview.ShowPreview}" HorizontalAlignment="Left"
                                                               ToolTip="Shows or hides the editable 9:16 vertical preview on the main page. Vertical recording keeps running when hidden." />
@@ -1654,8 +1679,19 @@
                                         </StackPanel>
                                     </ToggleButton>
                                 </UniformGrid>
+                                <Button Style="{StaticResource Linkast.Button.Secondary}" Command="{Binding ToggleVerticalRecordingCommand}" Margin="0,8,0,0" Padding="4,6"
+                                        Visibility="{Binding VerticalRecordingEnabled, Converter={StaticResource BoolToVis}}"
+                                        ToolTip="Starts or stops the vertical file by itself, with or without a stream. Each start makes a new file."
+                                        AutomationProperties.Name="{Binding VerticalRecordButtonText}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Linkast.Text.Glyph}" Text="&#xE7C8;" FontSize="12" Margin="0,0,6,0" Foreground="{DynamicResource Linkast.Error}" />
+                                        <TextBlock Text="{Binding VerticalRecordButtonText}" />
+                                    </StackPanel>
+                                </Button>
                                 <TextBlock Style="{StaticResource Linkast.Text.Hint}" Text="{Binding RecordingStatusText}" Margin="0,8,0,0"
                                            Visibility="{Binding IsMainRecording, Converter={StaticResource BoolToVis}}" />
+                                <TextBlock Style="{StaticResource Linkast.Text.Hint}" Text="{Binding VerticalRecordingStatusText}" Margin="0,8,0,0"
+                                           Visibility="{Binding IsVerticalRecordingLive, Converter={StaticResource BoolToVis}}" />
                             </StackPanel>
                         </Border>
 

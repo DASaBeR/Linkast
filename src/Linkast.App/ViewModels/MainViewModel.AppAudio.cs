@@ -83,6 +83,7 @@ public sealed partial class MainViewModel
             return;
         }
 
+        _autoApps.Remove(choice.Program);
         AddAppFader(choice);
         AppAudioChoices.Remove(choice);
         SelectedAppAudioChoice = AppAudioChoices.FirstOrDefault();
@@ -102,15 +103,29 @@ public sealed partial class MainViewModel
     /// <summary>Apps taken off the mixer by hand: they don't come back by themselves until Linkast restarts.</summary>
     private readonly HashSet<string> _dismissedApps = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Apps added by themselves: not kept for the next start, unless their fader was changed.</summary>
+    private readonly HashSet<string> _autoApps = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Apps that were already there when Linkast started: they stay in Desktop audio until they are added by
+    /// hand. Null until the first look after the start.
+    /// </summary>
+    private HashSet<string>? _appsAtStart;
+
     private System.Windows.Threading.DispatcherTimer? _appFaderTimer;
     private bool _lookingForApps;
 
-    /// <summary>Every app that plays sound gets its own fader by itself, when it starts playing.</summary>
+    /// <summary>An app that starts playing sound while Linkast runs gets its own fader by itself.</summary>
     [ObservableProperty]
     public partial bool AddAppFadersAutomatically { get; set; }
 
     partial void OnAddAppFadersAutomaticallyChanged(bool value)
     {
+        if (!_loading)
+        {
+            _appsAtStart = []; // switched on by hand: everything that plays now is wanted
+        }
+
         _appFaderTimer ??= new System.Windows.Threading.DispatcherTimer(
             TimeSpan.FromSeconds(3), System.Windows.Threading.DispatcherPriority.Background, (_, _) => _ = AddPlayingAppsAsync(), _ui);
         _appFaderTimer.IsEnabled = value && AppAudioSupported;
@@ -131,23 +146,40 @@ public sealed partial class MainViewModel
                 .Select(p => new AppAudioChoice(p, FriendlyName(p), PlayingNow: true))
                 .ToList());
 
-            // A captured game has the game fader instead.
-            var games = GameWindows().Select(g => g.ProcessName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var app in playing)
-            {
-                if (AddAppFadersAutomatically && AppAudioSources.Count < SettingsSerializer.MaxAppAudio
-                    && !games.Contains(app.Program) && !_dismissedApps.Contains(app.Program)
-                    && AppAudioSources.All(a => AudioChannels.ForApp(a.Program) != AudioChannels.ForApp(app.Program)))
-                {
-                    AddAppFader(app);
-                }
-            }
+            AddNewApps(playing);
         }
         finally
         {
             _lookingForApps = false;
         }
     }
+
+    /// <summary>Gives a fader to each of <paramref name="playing"/> that started after Linkast did.</summary>
+    internal void AddNewApps(IReadOnlyList<AppAudioChoice> playing)
+    {
+        _appsAtStart ??= new(playing.Select(p => p.Program), StringComparer.OrdinalIgnoreCase);
+
+        // A captured game has the game fader instead.
+        var games = GameWindows().Select(g => g.ProcessName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var app in playing)
+        {
+            if (AddAppFadersAutomatically && AppAudioSources.Count < SettingsSerializer.MaxAppAudio
+                && !games.Contains(app.Program) && !_dismissedApps.Contains(app.Program) && !_appsAtStart.Contains(app.Program)
+                && AppAudioSources.All(a => AudioChannels.ForApp(a.Program) != AudioChannels.ForApp(app.Program)))
+            {
+                _autoApps.Add(app.Program);
+                AddAppFader(app);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The apps to have again at the next start: those added by hand, and those whose fader was changed. An app
+    /// turned down or muted would otherwise be heard in full through Desktop audio.
+    /// </summary>
+    private IReadOnlyList<AppAudioSetting> AppAudioToSave() =>
+        [.. AppAudioSources.Where(a => !_autoApps.Contains(a.Program)
+            || SettingsSerializer.IsFaderChanged(AudioChannels.ForApp(a.Program), _channelVolumes, _mutedChannels, Webcam.Layouts))];
 
     [RelayCommand]
     private void RemoveAppAudio(AppAudioSetting? app)

@@ -41,8 +41,8 @@ public sealed partial class MainViewModel
     /// <summary>The running recording was started with the Record button, not by "Also record when I go live": it outlives the stream.</summary>
     private bool _recordingByHand;
 
-    /// <summary>The Record button was pressed before Go live: the next stream records on.</summary>
-    private bool _carryRecording;
+    /// <summary>The session only records and the main recording is its first output: stopping that file ends the session.</summary>
+    private bool _mainOwnsSession;
 
     public IReadOnlyList<RecordingFormatOption> RecordingFormats => RecordingFormatOption.All;
 
@@ -62,7 +62,7 @@ public sealed partial class MainViewModel
 
     /// <summary>A recording is being started or its file finished.</summary>
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ToggleRecordingCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ToggleRecordingCommand), nameof(ToggleVerticalRecordingCommand))]
     public partial bool IsRecordingBusy { get; set; }
 
     /// <summary>The file size to expect, so quality and bitrate can be chosen for it.</summary>
@@ -90,20 +90,26 @@ public sealed partial class MainViewModel
         IsRecordingBusy = true;
         try
         {
-            if (IsRecordingOnly)
+            if (!IsActive)
             {
-                await StopAsync();
+                await StartSessionAsync(recordOnly: true, mainByHand: true);
             }
-            else if (!IsActive)
+            else if (_mainRecording && _mainOwnsSession)
             {
-                _recordingByHand = true;
-                await StartSessionAsync(recordOnly: true);
+                var verticalGoesOn = IsVerticalRecordingLive && _verticalByHand;
+                await StopAsync();
+                if (verticalGoesOn)
+                {
+                    AppendLog("Recording stopped; the vertical recording goes on in a new file.");
+                    await StartSessionAsync(recordOnly: true, verticalByHand: true);
+                }
             }
             else if (_mainRecording)
             {
                 await _engine!.StopRecordingAsync();
                 SetMainRecording(false);
-                AppendLog("Recording stopped; the stream goes on.");
+                AppendLog(_recordOnly ? "Recording stopped." : "Recording stopped; the stream goes on.");
+                await EndIfNothingRecordsAsync();
             }
             else
             {
@@ -115,7 +121,7 @@ public sealed partial class MainViewModel
                 SetMainRecording(true);
                 if (await _engine!.StartRecordingAsync(BuildRecordingSpec(new SceneLayout { Orientation = orientation }, preset)))
                 {
-                    AppendLog($"Recording to {RecordingFolder}; the stream goes on.");
+                    AppendLog(_recordOnly ? $"Recording to {RecordingFolder}." : $"Recording to {RecordingFolder}; the stream goes on.");
                 }
                 else
                 {
@@ -130,6 +136,15 @@ public sealed partial class MainViewModel
         finally
         {
             IsRecordingBusy = false;
+        }
+    }
+
+    /// <summary>A session that only records ends with its last file.</summary>
+    private async Task EndIfNothingRecordsAsync()
+    {
+        if (IsRecordingOnly && !_mainRecording && _liveVerticalSceneId is null)
+        {
+            await StopAsync();
         }
     }
 
@@ -174,10 +189,20 @@ public sealed partial class MainViewModel
 
     private void NotifyRecordingStateChanged()
     {
+        if (_verticalRunning != IsVerticalRecordingLive)
+        {
+            _verticalRunning = !_verticalRunning;
+            if (_verticalRunning)
+            {
+                _verticalPart++;
+                _verticalStarted = Stopwatch.GetTimestamp();
+            }
+        }
+
         foreach (var name in new[]
         {
             nameof(IsMainRecording), nameof(IsRecording), nameof(RecordButtonText), nameof(PillText), nameof(StatusTitleText),
-            nameof(IsVerticalRecordingLive), nameof(CanEditVerticalSize),
+            nameof(IsVerticalRecordingLive), nameof(CanEditVerticalSize), nameof(VerticalRecordButtonText),
         })
         {
             OnPropertyChanged(name);
@@ -188,10 +213,14 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>Once a second while something runs.</summary>
-    private void UpdateRecordingStatus() =>
-        RecordingStatusText = IsMainRecording
-            ? string.Create(CultureInfo.InvariantCulture, $"Recording part {_recordingPart} · {Stopwatch.GetElapsedTime(_recordingStarted):hh\\:mm\\:ss}")
-            : NotRecordingText;
+    private void UpdateRecordingStatus()
+    {
+        RecordingStatusText = IsMainRecording ? PartText("Recording", _recordingPart, _recordingStarted) : NotRecordingText;
+        OnPropertyChanged(nameof(VerticalRecordingStatusText));
+    }
+
+    private static string PartText(string what, int part, long started) =>
+        string.Create(CultureInfo.InvariantCulture, $"{what} part {part} · {Stopwatch.GetElapsedTime(started):hh\\:mm\\:ss}");
 
     /// <summary>A recording file is complete and can be opened.</summary>
     private void OnRecordingSaved(string path)
@@ -248,13 +277,66 @@ public sealed partial class MainViewModel
     /// </summary>
     private async Task EndBroadcastAsync()
     {
-        var goOn = IsBroadcasting && _mainRecording && _recordingByHand;
+        var main = IsBroadcasting && _mainRecording && _recordingByHand;
+        var verticalByHand = IsBroadcasting && IsVerticalRecordingLive && _verticalByHand;
+        var vertical = verticalByHand || (main && IsVerticalRecordingLive);
         await StopAsync();
-        if (goOn)
+        if (main || vertical)
         {
             AppendLog("The stream ended; the recording goes on in a new file.");
-            _recordingByHand = true;
-            await StartSessionAsync(recordOnly: true);
+            await StartSessionAsync(recordOnly: true, main, verticalByHand, vertical);
+        }
+    }
+
+    // ---- Vertical, on its own button ----------------------------------------------------------------
+
+    private int _verticalPart;
+    private long _verticalStarted;
+    private bool _verticalRunning;
+
+    /// <summary>The running session should write the vertical file.</summary>
+    private bool _verticalWanted;
+
+    /// <summary>It was started with its own button, so it goes on when the stream or the main recording ends.</summary>
+    private bool _verticalByHand;
+
+    public string VerticalRecordButtonText => IsVerticalRecordingLive ? "Stop vertical" : "Record vertical";
+
+    public string VerticalRecordingStatusText =>
+        IsVerticalRecordingLive ? PartText("Recording vertical", _verticalPart, _verticalStarted)
+        : OutputIsVertical ? "The stream picture is already vertical. Use Record for it."
+        : NotRecordingText;
+
+    public string VerticalRecordingSizeText =>
+        string.Create(CultureInfo.CurrentCulture, $"About {GigabytesPerHour(VerticalRecordingBitrateKbps + AudioBitrateKbps):0.0} GB for an hour. A lower bitrate makes smaller files.");
+
+    /// <summary>The main picture is vertical itself, so its recording is the vertical file.</summary>
+    private bool OutputIsVertical => IsActive
+        ? _liveStreamSize.Width < _liveStreamSize.Height
+        : Webcam?.ActiveLayout.Orientation == OutputOrientation.Vertical;
+
+    private bool CanToggleVerticalRecording() =>
+        CanToggleRecording() && (IsVerticalRecordingLive || (HasVerticalScene && !OutputIsVertical));
+
+    /// <summary>Starts or stops the vertical file by itself: without a stream, during one, or next to the main recording.</summary>
+    [RelayCommand(CanExecute = nameof(CanToggleVerticalRecording))]
+    private async Task ToggleVerticalRecordingAsync()
+    {
+        IsRecordingBusy = true;
+        try
+        {
+            if (!IsActive)
+            {
+                await StartSessionAsync(recordOnly: true, verticalByHand: true);
+                return;
+            }
+
+            _verticalWanted = _verticalByHand = !IsVerticalRecordingLive;
+            await ApplyVerticalRecordingLiveAsync();
+        }
+        finally
+        {
+            IsRecordingBusy = false;
         }
     }
 
@@ -269,12 +351,20 @@ public sealed partial class MainViewModel
     /// <summary>The size of a file can't change while it is written; everything else about the vertical recording can.</summary>
     public bool CanEditVerticalSize => !IsVerticalRecordingLive;
 
-    partial void OnVerticalRecordingEnabledChanged(bool value) => _ = ApplyVerticalRecordingLiveAsync();
+    partial void OnVerticalRecordingEnabledChanged(bool value)
+    {
+        if (!_loading)
+        {
+            _verticalWanted = value && VerticalRecordingAutomatic;
+            _verticalByHand = false;
+            _ = ApplyVerticalRecordingLiveAsync();
+        }
+    }
 
     partial void OnSelectedVerticalSceneChanged(SceneChoice? value) => _ = ApplyVerticalRecordingLiveAsync();
 
     /// <summary>
-    /// Makes the running session follow the vertical switch and scene: starts or stops the vertical file, or
+    /// Makes the running session follow the vertical switch, button and scene: starts or stops the vertical file, or
     /// shows another scene in the one being written.
     /// </summary>
     private async Task ApplyVerticalRecordingLiveAsync()
@@ -290,13 +380,14 @@ public sealed partial class MainViewModel
             // Again when the switch or the scene was changed while a file was being opened or finished.
             while (IsActive && State != StreamState.Stopping)
             {
-                var wanted = VerticalRecordingEnabled ? SelectedVerticalScene?.Id : null;
+                var wanted = _verticalWanted ? SelectedVerticalScene?.Id : null;
                 if (_liveVerticalSceneId is { } running && wanted is null)
                 {
                     _liveVerticalSceneId = null;
                     await _engine.StopVerticalRecordingAsync();
                     AppendLog("Vertical recording stopped.");
                     NotifyRecordingStateChanged();
+                    await EndIfNothingRecordsAsync();
                 }
                 else if (wanted is { } next && _liveVerticalSceneId is not null && next != _liveVerticalSceneId)
                 {
@@ -310,6 +401,7 @@ public sealed partial class MainViewModel
                 {
                     if (!await StartVerticalLiveAsync())
                     {
+                        _verticalWanted = _verticalByHand = false;
                         return;
                     }
                 }

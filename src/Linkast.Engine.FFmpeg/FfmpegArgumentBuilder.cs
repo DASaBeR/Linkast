@@ -175,7 +175,7 @@ public static class FfmpegArgumentBuilder
             throw new StreamFailureException(errors[0]);
         }
 
-        if (job.PublishUrl is null && job.RecordingPath is null)
+        if (job.PublishUrl is null && job.RecordingPath is null && !job.Discard)
         {
             throw new StreamFailureException(new StreamError(ErrorCategory.Configuration, "output.none", "There is no output: neither a stream nor a recording."));
         }
@@ -232,6 +232,12 @@ public static class FfmpegArgumentBuilder
         ]);
 
         args.AddRange(["-map", "0:v", "-map", "1:a"]);
+        if (job.Discard)
+        {
+            args.AddRange(["-c", "copy", "-f", "null", "-"]);
+            return args;
+        }
+
         args.AddRange(VideoEncoderArgs(e));
         args.AddRange([
             "-c:a", "aac",

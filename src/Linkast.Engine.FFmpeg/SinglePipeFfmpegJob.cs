@@ -7,6 +7,7 @@ namespace Linkast.Engine.FFmpeg;
 /// Execution parameters for the single-pipe FFmpeg encoder engine (Direct3D 11 compositor architecture).
 /// Ingests a pre-composed rawvideo NV12 pipe and a pre-mixed s16le PCM audio pipe.
 /// </summary>
+/// <param name="Discard">Encodes and writes nothing: only counts frames, for a session whose files all have encoders of their own.</param>
 public sealed record SinglePipeFfmpegJob(
     string VideoPipePath,
     int Width,
@@ -16,4 +17,5 @@ public sealed record SinglePipeFfmpegJob(
     EncoderSettings Encoder,
     string? PublishUrl,
     string? TcUrl = null,
-    string? RecordingPath = null);
+    string? RecordingPath = null,
+    bool Discard = false);

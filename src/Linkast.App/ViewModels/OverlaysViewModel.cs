@@ -44,6 +44,7 @@ public sealed partial class OverlayItemViewModel : ObservableObject, ISceneItem
         ImagePath = config.ImagePath;
         PageWidth = config.PageWidth;
         PageHeight = config.PageHeight;
+        CustomCss = config.CustomCss;
         Crop = config.Crop;
     }
 
@@ -69,6 +70,12 @@ public sealed partial class OverlayItemViewModel : ObservableObject, ISceneItem
 
     [ObservableProperty]
     public partial int PageHeight { get; set; }
+
+    /// <summary>Styles added to the web page. The page takes them within a second, also while live.</summary>
+    [ObservableProperty]
+    public partial string? CustomCss { get; set; }
+
+    partial void OnCustomCssChanged(string? value) => Changed?.Invoke(this, EventArgs.Empty);
 
     /// <summary>The web overlay's link. Kept out of settings and logs: it usually holds an account token.</summary>
     [ObservableProperty]
@@ -377,6 +384,7 @@ public sealed partial class OverlayItemViewModel : ObservableObject, ISceneItem
         Position = Position,
         PageWidth = PageWidth,
         PageHeight = PageHeight,
+        CustomCss = CustomCss,
         Size = Size,
         CustomPlacement = CustomPlacement,
         Visible = Visible,

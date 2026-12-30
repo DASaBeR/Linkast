@@ -149,6 +149,45 @@ public sealed class LiveRecordingTests : IDisposable
     }
 
     [SkippableFact]
+    public async Task Vertical_records_alone_and_the_main_recording_can_join_and_leave()
+    {
+        var ffmpeg = await RequireFfmpegAsync();
+        using var devices = new D3D11DeviceManager();
+        await using var engine = NewEngine(ffmpeg, devices);
+        var saved = new List<string>();
+        var failed = new List<string>();
+        engine.RecordingSaved += (_, p) => saved.Add(p);
+        engine.RecordingFailed += (_, e) => failed.Add(e.Error.ToString());
+        var layout = new CanvasLayout(new Dictionary<string, NormalizedRect>(), new Dictionary<string, NormalizedRect>(), []);
+        var vertical = new VerticalRecordingSpec(_folder, StreamEncoder with { Width = 720, Height = 1280 }, layout) { Format = RecordingFormat.Mp4 };
+        var session = Session() with { Broadcast = false, VerticalRecording = vertical };
+        Assert.Empty(SessionValidator.Validate(session));
+        await GoLiveAsync(engine, session);
+
+        Assert.True(await engine.StartRecordingAsync(new RecordingSpec(_folder) { Format = RecordingFormat.Mp4 }), string.Join("; ", failed));
+        await Task.Delay(1500);
+        await engine.StopRecordingAsync();
+        var main = Assert.Single(saved);
+
+        // The next vertical part, while the session goes on.
+        await engine.StopVerticalRecordingAsync();
+        Assert.True(await engine.StartVerticalRecordingAsync(vertical), string.Join("; ", failed));
+        await Task.Delay(1500);
+        Assert.Equal(StreamState.Live, engine.State);
+        await engine.StopAsync();
+
+        Assert.Empty(failed);
+        Assert.Equal(3, saved.Count); // and none for the output that is thrown away
+        Assert.Contains("width=1280|height=720|r_frame_rate=30/1", await ProbeAsync(ffmpeg, main), StringComparison.Ordinal);
+        foreach (var part in saved.Skip(1))
+        {
+            Assert.EndsWith(".mp4", part, StringComparison.Ordinal);
+            Assert.Contains("width=720|height=1280|r_frame_rate=30/1", await ProbeAsync(ffmpeg, part), StringComparison.Ordinal);
+            Assert.Empty(await DecodeErrorsAsync(ffmpeg, part));
+        }
+    }
+
+    [SkippableFact]
     public async Task A_recording_that_cannot_start_leaves_the_stream_alone_and_can_be_tried_again()
     {
         var ffmpeg = await RequireFfmpegAsync();

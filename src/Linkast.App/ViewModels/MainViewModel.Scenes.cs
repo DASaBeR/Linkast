@@ -1000,7 +1000,7 @@ public sealed partial class MainViewModel
     {
         foreach (var web in Overlays.Items.Where(o => o.IsWeb && o.HasUrl))
         {
-            await _webOverlays.EnsureAsync(web.LayerId, web.Url!, web.PageWidth, web.PageHeight);
+            (await _webOverlays.EnsureAsync(web.LayerId, web.Url!, web.PageWidth, web.PageHeight))?.SetCss(web.CustomCss);
         }
     }
 

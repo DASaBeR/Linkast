@@ -16,6 +16,10 @@ public sealed partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(ShowSoftwareExtraOutputWarning))]
     public partial bool VerticalRecordingEnabled { get; set; }
 
+    /// <summary>The vertical file starts with every stream and recording, not only with its own button.</summary>
+    [ObservableProperty]
+    public partial bool VerticalRecordingAutomatic { get; set; } = true;
+
     public ObservableCollection<SceneChoice> VerticalScenes { get; } = [];
 
     [ObservableProperty]
@@ -90,6 +94,8 @@ public sealed partial class MainViewModel
             rebuildItems,
             sameCapture);
         UpdateVerticalLiveSourceNote();
+        OnPropertyChanged(nameof(VerticalRecordingStatusText));
+        ToggleVerticalRecordingCommand.NotifyCanExecuteChanged();
     }
 
     private void OnSceneChangedForVertical(Guid sceneId)
@@ -196,7 +202,7 @@ public sealed partial class MainViewModel
             return FormatLiveRecordingSummary(
                 sw, sh,
                 RecordWhenLive, rw, rh,
-                VerticalRecordingEnabled,
+                VerticalRecordingEnabled && VerticalRecordingAutomatic,
                 layout.Orientation == OutputOrientation.Vertical,
                 HasVerticalScene,
                 SelectedVerticalSize.Width, SelectedVerticalSize.Height);
@@ -219,7 +225,7 @@ public sealed partial class MainViewModel
                 : (sw, sh);
             return FormatRecordButtonSummary(
                 rw, rh,
-                VerticalRecordingEnabled,
+                VerticalRecordingEnabled && VerticalRecordingAutomatic,
                 layout.Orientation == OutputOrientation.Vertical,
                 HasVerticalScene,
                 SelectedVerticalSize.Width, SelectedVerticalSize.Height);
@@ -282,16 +288,11 @@ public sealed partial class MainViewModel
 
     /// <summary>
     /// Builds the vertical recording specification for a landscape stream/recording session, or returns null
-    /// when disabled, skipped (the stream is already vertical), or no vertical scene exists.
+    /// when skipped (the stream is already vertical), or no vertical scene exists.
     /// </summary>
     private VerticalRecordingSpec? BuildVerticalRecording(OutputOrientation streamOrientation, string? preset, out SceneLayout? verticalScene)
     {
         verticalScene = null;
-        if (!VerticalRecordingEnabled)
-        {
-            return null;
-        }
-
         if (streamOrientation == OutputOrientation.Vertical)
         {
             AppendLog("Vertical recording skipped: the stream is already vertical.");
